@@ -43,6 +43,19 @@ Tests live in `tests/` and run with `unittest`.
 - **Enforced by** the `PreToolUse` hook `.claude/scripts/no-delete-guard.py` (exit 2 refuses the call before permission rules run), guarded by `tests/test_no_delete_guard.py`. `permissions.ask` rules make Claude Code prompt before any edit to the guard, its test or `.claude/settings.json`. A command that reaches a remote host is refused if a deletion token appears *anywhere* in it or in a script it executes, so keep local temp cleanup in a separate command. Scripts run from `~/.claude/scripts/` or `.claude/scripts/` get only that remote check; any other script gets the full check.
 - **Limits:** it reads command text; it is not a sandbox. It cannot see commands assembled at runtime, or deletions by a local Python script that never touches the network. The command runs anyway if the hook times out or can't start (for example, no `python3`), the hook loads only for sessions started at the repo root, and `bypassPermissions` mode skips the edit prompts. In remote mode it scans heredoc data too, so a heredoc commit message that names a remote client can be refused; pass long messages with `git commit -F` and a message file. Five review rounds on #124 fixed 41 bypasses and findings kept arriving, so enforcement that does not depend on command text (the OS sandbox locally, a restricted key on the server) is tracked in #125.
 
+## Server disruptions — announce first
+
+Before anything that interrupts the Unraid server or containers other than the one you own (reboot, array stop/start, `rc.docker` stop/restart, stopping another app's container), announce it, and announce again when it's over:
+
+```bash
+ssh -i ~/.ssh/claude_unraid_cache_cleaner_ed25519 -o IdentitiesOnly=yes root@192.168.1.218 \
+  'bash /boot/config/scripts/announce-disruption.sh start "unraid-cache-cleaner" "reboot" 10'
+# … the disruptive step …
+ssh … 'bash /boot/config/scripts/announce-disruption.sh done "unraid-cache-cleaner" "reboot"'
+```
+
+It posts to the operator's Discord and raises an Unraid notification. Exit 1 means neither was delivered: stop and tell the user rather than proceeding unannounced. Source and tests: `scripts/announce-disruption.sh`, `tests/test_announce_disruption.py`; the server copy at `/boot/config/scripts/` is installed from it. The webhook lives only in `/mnt/user/appdata/server-announce/discord-webhook` (root, 600): never print it, and never put it on the flash drive (Unraid Connect backs the flash up).
+
 ## Dev commands
 
 ```bash
