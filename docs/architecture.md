@@ -143,7 +143,7 @@ history gate — set both to gate the whole read surface. Because `/` is the pag
 unlocks through, gating it exposes a no-JS unlock entry point: the 403 page carries a bare
 token form posting to `POST /actions/unlock`, which validates the token via
 `ReclaimService.authorized` (never reading the report), mints the `ucc_session`, and
-`303`-redirects back (`next` is restricted to a `/`|`/actions` allow-list, never an open
+`303`-redirects back (`next` is restricted to a `/`|`/actions`|`/actions/rescan` allow-list, never an open
 redirect). Every dynamic response also carries `Cache-Control: no-store` so a shared proxy
 cannot replay a cookie-authorized report to an unauthenticated client. The
 rendering functions are pure over the report dict, and the report is supplied by

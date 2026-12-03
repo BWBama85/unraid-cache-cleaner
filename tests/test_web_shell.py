@@ -178,7 +178,7 @@ class NavShellTests(unittest.TestCase):
             cases = {
                 "history unlock, wrong token": (wa._post(base + "/actions/unlock", b"next=/actions&token=bad", form), "/actions"),
                 "report unlock, wrong token": (wa._post(base + "/actions/unlock", b"next=/&token=bad", form), "/"),
-                "rescan form, wrong token": (wa._post(base + "/actions/rescan", b"token=bad", form), "/actions/rescan"),
+                "rescan form, wrong token": (wa._post(base + "/actions/rescan", b"token=bad", form), "/"),
             }
             cross = wa._post(base + "/actions/preview", b"", {**form, "Origin": "http://evil.example"})
         for name, ((status, body), active) in cases.items():
@@ -200,15 +200,61 @@ class NavShellTests(unittest.TestCase):
         self.assertEqual(good[0], 303)
         self.assertEqual(good[1].get("Location"), "/actions/rescan")
 
-    def test_error_page_survives_a_failing_nav_predicate(self) -> None:
+    def test_500_after_rescan_grant_drops_connect_src(self) -> None:
+        from unittest import mock
+
+        payload = wa._untracked_payload()
+        service = wa._service(payload)
+        rescan = ReportRescanService(lambda: None, Path(self._tmp.name) / "r2.lock", spawn=lambda t: None)
+        rescan.trigger()  # spawn never runs it, so the scan stays in flight
+        viewer = DuplicateReportViewer(lambda: payload, actions_enabled=True, rescan_enabled=True)
+        with mock.patch(
+            "unraid_cache_cleaner.web.server.render_rescan_status_html", side_effect=RuntimeError("boom")
+        ), self.assertLogs("unraid_cache_cleaner.web.server", level="ERROR"):
+            with _serve_viewer(viewer, reclaim_service=service, rescan_service=rescan, inline_script=True) as base:
+                request = urllib.request.Request(base + "/actions/rescan", headers={"X-Action-Token": "tok"})
+                with self.assertRaises(urllib.error.HTTPError) as caught:
+                    urllib.request.urlopen(request, timeout=5)
+        with caught.exception as err:
+            self.assertEqual(err.code, 500)
+            csp = err.headers.get("Content-Security-Policy")
+        self.assertNotIn("connect-src", csp)
+        self.assertNotIn("script-src", csp)
+
+    def test_rejected_rescan_post_unlocks_back_to_the_report(self) -> None:
+        form = {"Content-Type": "application/x-www-form-urlencoded"}
+        with self._full_server() as base:
+            _, body = wa._post(base + "/actions/rescan", b"token=bad", form)
+        self.assertIn('name="next" value="/"', body.decode("utf-8"))
+
+    def test_reclaim_result_survives_a_failing_nav_predicate(self) -> None:
+        payload = wa._untracked_payload()
+        service = wa._service(payload)
+
         class Broken(DuplicateReportViewer):
             @property
             def has_history(self) -> bool:
                 raise RuntimeError("boom")
 
-        with _serve_viewer(Broken(lambda: None)) as base:
-            status, body = _fetch(base + "/")
-        self.assertEqual(status, 500)
+        with _serve_viewer(Broken(lambda: payload, actions_enabled=True), reclaim_service=service) as base:
+            status, body = wa._post(
+                base + "/actions/reclaim",
+                b"token=tok&report_generated_at=" + str(payload["generated_at"]).encode(),
+                {"Content-Type": "application/x-www-form-urlencoded"},
+            )
+        self.assertEqual(status, 200)
+        self.assertIn(b"Reclaim result", body)
+
+    def test_failing_nav_predicate_degrades_to_brand_only(self) -> None:
+        class Broken(DuplicateReportViewer):
+            @property
+            def has_history(self) -> bool:
+                raise RuntimeError("boom")
+
+        with self.assertLogs("unraid_cache_cleaner.web.server", level="WARNING"):
+            with _serve_viewer(Broken(lambda: None)) as base:
+                status, body = _fetch(base + "/")
+        self.assertEqual(status, 200)
         self.assertEqual(_nav_links(body.decode("utf-8")), [])
 
     def test_direct_viewer_calls_derive_nav_from_their_own_wiring(self) -> None:
@@ -369,7 +415,7 @@ class TileHierarchyTests(unittest.TestCase):
     def test_all_zero_hash_counters_collapse_to_one_line(self) -> None:
         html = render_report_html(_report(**_ZERO_HASH))
         self.assertEqual(html.count('class="diag"'), 1)
-        self.assertIn("no hash results", html)
+        self.assertIn("all counters 0", html)
         self.assertNotIn(" ran ", html)
         for label in ("Hash-confirmed", "Sample-match", "Unhashable", "Redundant in upgrades"):
             self.assertNotIn(label, html)

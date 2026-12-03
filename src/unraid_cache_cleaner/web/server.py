@@ -311,17 +311,14 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _nav(self) -> NavItems:
         """The navigation visible on this server, filtered by each entry's predicate.
-        Visibility only: routing and auth never consult it."""
-
-        return visible_nav(NAV_ENTRIES, NavState(self.server))
-
-    def _safe_nav(self) -> NavItems:
-        """:meth:`_nav` for the error path: a predicate that raised there yields the
-        brand-only shell rather than a second exception and a dropped connection."""
+        Visibility only: routing and auth never consult it. A predicate that raises
+        yields the brand-only shell, so navigation can never cost a response — in
+        particular the result page of a reclaim that already deleted files."""
 
         try:
-            return self._nav()
+            return visible_nav(NAV_ENTRIES, NavState(self.server))
         except Exception:  # noqa: BLE001
+            LOGGER.warning("web: a navigation predicate failed; rendering without nav", exc_info=True)
             return ()
 
     def _resolve(self, path: str) -> tuple:
@@ -344,11 +341,15 @@ class _Handler(BaseHTTPRequestHandler):
             return route.handle(self, path)
         except Exception:  # noqa: BLE001 — never drop the connection with no reply
             LOGGER.exception("web handler failed for %s", path)
+            # The error page carries no script: drop any nonce/connect-src a handler set
+            # before it failed, so the 500 never inherits the status page's CSP grant.
+            self._csp_nonce = None
+            self._csp_connect_self = False
             return (
                 HTTPStatus.INTERNAL_SERVER_ERROR,
                 _HTML,
                 _page(
-                    "Error", "<h1>500</h1><p>The report could not be rendered.</p>", nav=self._safe_nav()
+                    "Error", "<h1>500</h1><p>The report could not be rendered.</p>", nav=self._nav()
                 ).encode("utf-8"),
             )
 
@@ -740,11 +741,12 @@ class _Handler(BaseHTTPRequestHandler):
             self._write_html(
                 HTTPStatus.FORBIDDEN,
                 render_report_locked_html(
+                    # The Regenerate button lives on the report, so unlocking returns
+                    # there to retry; only the status GET unlocks back to the status page.
                     can_unlock=self._can_unlock(),
                     error=True,
                     nav=self._nav(),
-                    active=rescan_page.PATH,
-                    next_path=rescan_page.PATH,
+                    active=duplicates_page.PATH,
                 ),
             )
             return

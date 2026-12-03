@@ -495,9 +495,9 @@ def _render_hash_line(totals: dict) -> str:
         return ""
     counters = [(label, _as_int(totals.get(key, 0))) for label, key in _HASH_COUNTERS]
     if not any(value for _, value in counters):
-        # Zero counters do not prove the pass ran (it can be skipped yet still emit them),
-        # so the summary states the counts, not that hashing happened.
-        return '<p class="diag"><span class="label">Content hash</span> no hash results (all counters 0)</p>'
+        # States the counters only: zero counters prove neither that the pass ran (it can
+        # be skipped yet still emit them) nor that no group carries a per-bucket verdict.
+        return '<p class="diag"><span class="label">Content hash</span> all counters 0</p>'
     return _stat_line(counters, css="diag", lead="Content hash")
 
 
