@@ -103,14 +103,15 @@ A package (#115), so a new page is a module plus one route-table entry:
 
 | Module | Responsibility |
 | --- | --- |
-| `server.py` | `_Handler`, the GET route table (`_GET_ROUTES`: paths, handler, auth gate), the nav registry (`NAV_ENTRIES`), POST dispatch, headers/CSP, `DuplicateReportServer`, `build_server` |
+| `server.py` | `_Handler`, the GET route table (`_GET_ROUTES`: paths, handler, auth gate, optional nav entry — `NAV_ENTRIES` is derived from it), POST dispatch, headers/CSP, `DuplicateReportServer`, `build_server` |
 | `security.py` | Pure CSP, CSRF/origin (#63) and Host/DNS-rebinding (#67) policy |
 | `viewer.py` | `ReportProvider`/`ActionHistoryProvider`, `file_report_provider`, `DuplicateReportViewer` |
 | `layout.py` | The shell (`_page`): design-token CSS, sidebar/top-bar nav, footers; `NavEntry`/`NavState` |
 | `components.py` | Escaping, `_fmt_bytes` + its JS twin `JS_FORMAT_BYTES`, tiles, stat lines, demoted paths |
-| `pages/` | One module per page — `duplicates` (report + reclaim flow), `actions` (history), `rescan`, `unlock` — each exporting its renderer, `PATH`, and `NAV` entry |
+| `pages/` | One module per page — `duplicates` (report + reclaim flow), `actions` (history), `rescan` each export a renderer, `PATH`, and `NAV` entry; `unlock` holds the locked pages and unlock form, which have no nav entry of their own |
 
-Each page module's `NAV` entry carries an enabled-predicate over `NavState` (is the history
+Adding a page is a page module plus one `_GET_ROUTES` entry whose `nav` is the module's
+`NAV`. Each `NAV` entry carries an enabled-predicate over `NavState` (is the history
 store wired? is a rescan service attached?); the server filters the registry per request
 and passes the visible entries to the renderer, which marks its own path
 `aria-current="page"`. Nav visibility never decides routing or auth — a hidden page's

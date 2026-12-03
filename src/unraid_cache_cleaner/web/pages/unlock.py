@@ -43,6 +43,7 @@ def _render_locked(
     can_unlock: bool,
     error: bool,
     nav: Optional[NavItems] = None,
+    active: Optional[str] = None,
 ) -> str:
     body = [f"<h1>{_esc(title)}</h1>", f'<p class="sub">{lead_html}</p>']
     if error:
@@ -58,11 +59,15 @@ def _render_locked(
     # cannot (the fail-closed lockout), the read-only footer states the truth rather
     # than claiming an action layer that is disabled.
     footer = _ACTION_FOOTER if can_unlock else _READONLY_FOOTER
-    return _page(title, "".join(body), footer_note=footer, nav=nav)
+    return _page(title, "".join(body), footer_note=footer, nav=nav, active=active)
 
 
 def render_report_locked_html(
-    *, can_unlock: bool = True, error: bool = False, nav: Optional[NavItems] = None
+    *,
+    can_unlock: bool = True,
+    error: bool = False,
+    nav: Optional[NavItems] = None,
+    active: Optional[str] = None,
 ) -> str:
     """The ``403`` for a gated report request from a browser (#85): the unlock entry
     point. Carries the no-JS token form so an operator can establish the ``ucc_session``
@@ -73,12 +78,16 @@ def render_report_locked_html(
         "browser, or send it as an <code>X-Action-Token</code> header."
     )
     return _render_locked(
-        "Report locked", lead, next_path="/", can_unlock=can_unlock, error=error, nav=nav
+        "Report locked", lead, next_path="/", can_unlock=can_unlock, error=error, nav=nav, active=active
     )
 
 
 def render_history_locked_html(
-    *, can_unlock: bool = True, error: bool = False, nav: Optional[NavItems] = None
+    *,
+    can_unlock: bool = True,
+    error: bool = False,
+    nav: Optional[NavItems] = None,
+    active: Optional[str] = None,
 ) -> str:
     """The ``403`` for a gated action-history request from a browser (#82). Now carries
     the same no-JS unlock form (#85) so the history is reachable even when the report
@@ -90,5 +99,5 @@ def render_history_locked_html(
         "to unlock this browser, or send it as an <code>X-Action-Token</code> header."
     )
     return _render_locked(
-        "Action history locked", lead, next_path="/actions", can_unlock=can_unlock, error=error, nav=nav
+        "Action history locked", lead, next_path="/actions", can_unlock=can_unlock, error=error, nav=nav, active=active
     )

@@ -346,7 +346,7 @@ Open `http://<host>:8080/`. Every page shares one shell: a sidebar (a top bar on
 narrow screens) linking the pages this server actually serves — **Duplicates** always,
 **History** when the audit store is wired, **Regeneration** when the browser rescan is
 available. Sizes render in the largest binary unit that fits (`B`/`KiB`/`MiB`/`GiB`/`TiB`,
-one decimal), so a 50 MB reclaim reads `50.0 MiB`, not `0.0 GiB`; the JSON API always
+one decimal), so a 52,428,800-byte reclaim reads `50.0 MiB`, not `0.0 GiB`; the JSON API always
 carries raw byte counts. The report leads with at most three headline tiles
 (reclaimable first) and collapses the content-hash counters into one line. Routes:
 

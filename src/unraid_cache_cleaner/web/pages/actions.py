@@ -22,7 +22,7 @@ def _action_backend(action: object) -> str:
 
 def _status_tag(status: object) -> str:
     text = str(status or "?")
-    css = {"deleted": "keep", "error": "tracked"}.get(text, "unknown")
+    css = {"deleted": "keep", "error": "bad"}.get(text, "unknown")
     return f'<span class="tag {css}">{_esc(text)}</span>'
 
 

@@ -24,7 +24,8 @@ from unraid_cache_cleaner.web import (  # noqa: E402
     render_actions_html,
     render_report_html,
 )
-from unraid_cache_cleaner.web.components import JS_FORMAT_BYTES, _fmt_bytes  # noqa: E402
+from unraid_cache_cleaner.web.components import JS_FORMAT_BYTES, _fmt_bytes, _path_html  # noqa: E402
+from unraid_cache_cleaner.web.server import NAV_ENTRIES  # noqa: E402
 from unraid_cache_cleaner.web.pages.duplicates import _INLINE_SCRIPT  # noqa: E402
 from unraid_cache_cleaner.web_rescan import ReportRescanService  # noqa: E402
 
@@ -146,16 +147,42 @@ class NavShellTests(unittest.TestCase):
             yield base
 
     def test_every_registered_page_marks_itself_active(self) -> None:
+        registered = [entry.path for entry in NAV_ENTRIES]
+        self.assertEqual(registered, ["/", "/actions", "/actions/rescan"])
         auth = {"X-Action-Token": "tok"}
         with self._full_server() as base:
-            pages = {path: _fetch(base + path, auth) for path in ("/", "/index.html", "/actions", "/actions/rescan")}
-        expected_active = {"/": "/", "/index.html": "/", "/actions": "/actions", "/actions/rescan": "/actions/rescan"}
+            pages = {path: _fetch(base + path, auth) for path in registered + ["/index.html"]}
         for path, (status, body) in pages.items():
             html = body.decode("utf-8")
             with self.subTest(path=path):
                 self.assertEqual(status, 200)
-                self.assertEqual([href for href, _ in _nav_links(html)], ["/", "/actions", "/actions/rescan"])
-                self.assertEqual(_active(html), [expected_active[path]])
+                self.assertEqual([href for href, _ in _nav_links(html)], registered)
+                self.assertEqual(_active(html), ["/" if path == "/index.html" else path])
+
+    def test_locked_pages_mark_the_requested_page(self) -> None:
+        payload = wa._untracked_payload()
+        service = wa._service(payload)
+        viewer = DuplicateReportViewer(lambda: payload, actions_enabled=True, action_history=lambda: [])
+        with _serve_viewer(
+            viewer, reclaim_service=service, rescan_service=self._rescan(), report_auth=True, history_auth=True
+        ) as base:
+            for path, active in (("/", "/"), ("/index.html", "/"), ("/actions", "/actions"), ("/actions/rescan", "/actions/rescan")):
+                status, body = _fetch(base + path)
+                with self.subTest(path=path):
+                    self.assertEqual(status, 403)
+                    self.assertEqual(_active(body.decode("utf-8")), [active])
+
+    def test_direct_viewer_calls_derive_nav_from_their_own_wiring(self) -> None:
+        viewer = DuplicateReportViewer(lambda: None, action_history=lambda: [], rescan_enabled=True)
+        expected = ["/", "/actions", "/actions/rescan"]
+        self.assertEqual([href for href, _ in _nav_links(viewer.render_html())], expected)
+        self.assertEqual(_active(viewer.render_actions_html()), ["/actions"])
+        plain = DuplicateReportViewer(lambda: None)
+        self.assertEqual([href for href, _ in _nav_links(plain.render_html())], ["/"])
+
+    def test_show_history_link_keyword_still_supported(self) -> None:
+        html = render_report_html(None, show_history_link=True)
+        self.assertEqual([href for href, _ in _nav_links(html)], ["/", "/actions"])
 
     def test_false_predicate_hides_entry_but_not_route(self) -> None:
         with self._full_server(rescan=False) as base:
@@ -207,6 +234,15 @@ class ByteFormatTests(unittest.TestCase):
         for value, expected in FORMAT_CASES:
             with self.subTest(value=value):
                 self.assertEqual(_fmt_bytes(value), expected)
+
+    def test_long_path_expands_without_script(self) -> None:
+        short = "/m/a.mkv"
+        self.assertEqual(_path_html(short), '<code class="path">/m/a.mkv</code>')
+        long_path = "/mnt/user/media/movies/" + "x" * 80 + "/Film.2160p.mkv"
+        html = _path_html(long_path)
+        self.assertIn("<details", html)
+        self.assertIn("&hellip;", html)
+        self.assertIn(f'<code class="path">{long_path}</code></details>', html)
 
     def test_non_numeric_is_question_mark(self) -> None:
         for value in (None, "abc", float("nan"), float("inf")):

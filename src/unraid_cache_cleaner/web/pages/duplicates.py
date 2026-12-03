@@ -20,7 +20,8 @@ from ..components import (
     _tiles,
     _utc_stamp,
 )
-from ..layout import NavEntry, NavItems, _ACTION_FOOTER, _READONLY_FOOTER, _page
+from ..layout import BASE_NAV, NavEntry, NavItems, _ACTION_FOOTER, _READONLY_FOOTER, _page
+from . import actions as actions_page
 
 PATH = "/"
 NAV = NavEntry("Duplicates", PATH)
@@ -48,6 +49,7 @@ def render_report_html(
     payload: Optional[dict],
     *,
     actions_enabled: bool = False,
+    show_history_link: bool = False,
     show_rescan: bool = False,
     script_nonce: Optional[str] = None,
     nav: Optional[NavItems] = None,
@@ -57,7 +59,8 @@ def render_report_html(
     When ``actions_enabled`` the reclaimable section is wrapped in a no-JS form
     (a checkbox per redundant copy + a token field) that POSTs to
     ``/actions/reclaim``; otherwise the page is the Phase 1 read-only viewer.
-    ``nav`` is the visible navigation the server computed (see :mod:`..layout`).
+    ``nav`` is the visible navigation the server computed (see :mod:`..layout`);
+    without one, ``show_history_link`` adds the History entry to the base nav.
 
     ``script_nonce`` (#80): when supplied *and* ``actions_enabled``, the reclaim
     form gains a single inline enhancement ``<script nonce="…">`` (select-all + a
@@ -69,6 +72,8 @@ def render_report_html(
 
     footer = _ACTION_FOOTER if actions_enabled else _READONLY_FOOTER
     rescan = _rescan_control(show_rescan)
+    if nav is None and show_history_link:
+        nav = BASE_NAV + ((actions_page.NAV.title, actions_page.NAV.path),)
 
     if payload is None:
         body = (

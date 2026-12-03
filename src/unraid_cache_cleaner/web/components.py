@@ -100,15 +100,20 @@ def _render_messages(messages: Optional[list], css_class: str) -> str:
 
 
 def _path_html(path: object) -> str:
-    """A demoted file path: monospace, muted, middle-truncated when long, with the full
-    path in ``title`` (hover) — the JSON API always carries it whole."""
+    """A demoted file path: monospace and muted. A long path shows middle-truncated
+    inside a no-JS ``<details>`` that expands to the full path on tap, click or keyboard
+    (and on hover via ``title``); the JSON API always carries it whole."""
 
     text = str(path)
     if len(text) <= _PATH_DISPLAY_MAX:
         return f'<code class="path">{_esc(text)}</code>'
     head = text[: _PATH_DISPLAY_MAX // 3]
     tail = text[-(_PATH_DISPLAY_MAX - len(head) - 1):]
-    return f'<code class="path" title="{_esc(text)}">{_esc(head)}&hellip;{_esc(tail)}</code>'
+    return (
+        f'<details class="path"><summary title="{_esc(text)}"><code class="path">'
+        f"{_esc(head)}&hellip;{_esc(tail)}</code></summary>"
+        f'<code class="path">{_esc(text)}</code></details>'
+    )
 
 
 def _tiles(tiles: Sequence[Tuple[str, object, str]]) -> str:

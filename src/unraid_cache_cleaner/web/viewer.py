@@ -7,7 +7,7 @@ import logging
 from pathlib import Path
 from typing import Callable, List, Optional
 
-from .layout import NavItems, _page
+from .layout import NavItems, NavState, _page, visible_nav
 from .pages.actions import render_actions_html
 from .pages.duplicates import render_report_html
 
@@ -116,6 +116,16 @@ class DuplicateReportViewer:
 
         return self._action_history is not None
 
+    def _default_nav(self, nav: Optional[NavItems]) -> NavItems:
+        """``nav`` as given, or — for a direct call without one — the registry filtered
+        by what this viewer itself knows (history wired, rescan enabled)."""
+
+        if nav is not None:
+            return nav
+        from .server import NAV_ENTRIES  # deferred: server imports this module
+
+        return visible_nav(NAV_ENTRIES, NavState(history=self.has_history, rescan=self._rescan_enabled))
+
     def render_html(
         self, *, script_nonce: Optional[str] = None, nav: Optional[NavItems] = None
     ) -> str:
@@ -132,6 +142,7 @@ class DuplicateReportViewer:
         :func:`render_report_html`.
         """
 
+        nav = self._default_nav(nav)
         try:
             return render_report_html(
                 self._provider(),
@@ -193,6 +204,7 @@ class DuplicateReportViewer:
         """Render the read-only action-history page, degrading to an empty/unavailable
         state rather than raising on a broken store."""
 
+        nav = self._default_nav(nav)
         try:
             return render_actions_html(self._read_action_history(), nav=nav)
         except Exception:  # noqa: BLE001 — structural surprise degrades gracefully

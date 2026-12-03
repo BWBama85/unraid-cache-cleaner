@@ -76,8 +76,6 @@ _JSON = "application/json; charset=utf-8"
 _GATE_REPORT = "report"
 _GATE_HISTORY = "history"
 
-#: Navigation registry, in display order; each page module owns its entry.
-NAV_ENTRIES: Tuple[NavEntry, ...] = (duplicates_page.NAV, actions_page.NAV, rescan_page.NAV)
 
 
 # --------------------------------------------------------------------------- #
@@ -291,7 +289,9 @@ class _Handler(BaseHTTPRequestHandler):
                 {"message": "action history requires authentication"}, sort_keys=True
             ).encode("utf-8")
             return HTTPStatus.FORBIDDEN, "application/json; charset=utf-8", body
-        page = render_history_locked_html(can_unlock=self._can_unlock(), nav=self._nav())
+        page = render_history_locked_html(
+            can_unlock=self._can_unlock(), nav=self._nav(), active=_page_path(path)
+        )
         return HTTPStatus.FORBIDDEN, "text/html; charset=utf-8", page.encode("utf-8")
 
     def _report_auth_denied(self, path: str) -> tuple:
@@ -304,7 +304,9 @@ class _Handler(BaseHTTPRequestHandler):
                 {"message": "report requires authentication"}, sort_keys=True
             ).encode("utf-8")
             return HTTPStatus.FORBIDDEN, "application/json; charset=utf-8", body
-        page = render_report_locked_html(can_unlock=self._can_unlock(), nav=self._nav())
+        page = render_report_locked_html(
+            can_unlock=self._can_unlock(), nav=self._nav(), active=_page_path(path)
+        )
         return HTTPStatus.FORBIDDEN, "text/html; charset=utf-8", page.encode("utf-8")
 
     def _nav(self) -> NavItems:
@@ -365,7 +367,9 @@ class _Handler(BaseHTTPRequestHandler):
                     {"message": "report regeneration requires authentication"}, sort_keys=True
                 ).encode("utf-8")
                 return HTTPStatus.FORBIDDEN, "application/json; charset=utf-8", body
-            page = render_report_locked_html(can_unlock=self._can_unlock(), nav=self._nav())
+            page = render_report_locked_html(
+                can_unlock=self._can_unlock(), nav=self._nav(), active=_page_path(path)
+            )
             return HTTPStatus.FORBIDDEN, "text/html; charset=utf-8", page.encode("utf-8")
         status = rescan.status()
         if path == "/api/rescan":
@@ -913,11 +917,13 @@ class _Handler(BaseHTTPRequestHandler):
 @dataclass(frozen=True)
 class Route:
     """One GET/HEAD route: the paths it answers, its ``(handler, path) -> (status,
-    content_type, body)`` function, and the auth gate checked before it runs."""
+    content_type, body)`` function, the auth gate checked before it runs, and the
+    page's sidebar entry (``None`` for API/status-only routes)."""
 
     paths: Tuple[str, ...]
     handle: Callable[[_Handler, str], tuple]
     gate: Optional[str] = None
+    nav: Optional[NavEntry] = None
 
 
 def _get_report_html(handler: _Handler, path: str) -> tuple:
@@ -948,15 +954,25 @@ def _get_healthz(handler: _Handler, path: str) -> tuple:
 
 
 _GET_ROUTES: Tuple[Route, ...] = (
-    Route((duplicates_page.PATH, "/index.html"), _get_report_html, _GATE_REPORT),
+    Route((duplicates_page.PATH, "/index.html"), _get_report_html, _GATE_REPORT, duplicates_page.NAV),
     Route(("/api/report",), _get_report_api, _GATE_REPORT),
-    Route((actions_page.PATH,), _get_actions_html, _GATE_HISTORY),
+    Route((actions_page.PATH,), _get_actions_html, _GATE_HISTORY, actions_page.NAV),
     Route(("/api/actions",), _get_actions_api, _GATE_HISTORY),
-    Route((rescan_page.PATH, "/api/rescan"), _get_rescan_status),
+    Route((rescan_page.PATH, "/api/rescan"), _get_rescan_status, nav=rescan_page.NAV),
     Route(("/healthz",), _get_healthz),
 )
 
+#: The sidebar, in route-table order: a page appears by giving its route a ``nav``.
+NAV_ENTRIES: Tuple[NavEntry, ...] = tuple(route.nav for route in _GET_ROUTES if route.nav is not None)
+
 _GET_ROUTE_INDEX = {path: route for route in _GET_ROUTES for path in route.paths}
+
+
+def _page_path(path: str) -> Optional[str]:
+    """The nav path a request path belongs to (``/index.html`` → ``/``), or ``None``."""
+
+    route = _GET_ROUTE_INDEX.get(path)
+    return route.nav.path if route is not None and route.nav is not None else None
 
 
 class DuplicateReportServer:
