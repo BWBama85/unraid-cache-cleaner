@@ -27,8 +27,11 @@ Fails closed. Refuses when
     .claude/scripts/no-delete-guard.py, tests/test_no_delete_guard.py) by redirect, a writing
     command (tee, cp, mv, sed -i, chmod, git checkout, ...) or Python file APIs.
 Scripts under the trusted roots (~/.claude/scripts and <project>/.claude/scripts, or
-NO_DELETE_GUARD_TRUSTED_ROOTS in the hook's environment) get only the remote check; a script is
-trusted when its invoked path or its real path is inside a root. The interpreter that runs a script
+NO_DELETE_GUARD_TRUSTED_ROOTS in the hook's environment) run unchecked when git shows their real
+path tracked, flagged neither assume-unchanged nor skip-worktree, and identical to HEAD; any other
+script there (new, edited, or git unreadable) gets only the remote check. A script is under a root
+when its invoked path or its real path is inside it. A URL scheme (ssh://, git+ssh://) does not
+count as running the remote client. The interpreter that runs a script
 decides how it is checked, not its file name. Heredoc bodies are checked only when fed to a shell or
 Python (or written to a .sh/.py file); other bodies are data.
 The project is CLAUDE_PROJECT_DIR, else the payload's cwd; scripts resolve against the payload's
@@ -43,6 +46,7 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 
 TEMP_ROOTS = ("/tmp", "/private/tmp", "/var/folders", "/private/var/folders")
@@ -66,6 +70,8 @@ WORD_BREAKS = SEPARATORS | set(" \t`")
 MAX_DEPTH = 4
 SCRIPT_READ_LIMIT = 2 * 1024 * 1024
 SELF = os.path.realpath(__file__)
+#: Config overrides for the git reads behind trust: none of these may run a program from repo config.
+GIT_SAFE = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "diff.external=")
 
 DELETE_WORD = r"(?<![\w.$-])(?:[\w.~/-]*/)?(?:rm|rmdir|unlink|shred|srm)(?![\w./-])"
 EMBEDDED_DELETE = re.compile(DELETE_WORD)
@@ -78,7 +84,7 @@ PY_WRITE = re.compile(r"\bopen\s*\([^)]*['\"][rbt]*[wax+][rbt+]*['\"]|\.write_(?
                       r"|\bos\.(?:truncate|ftruncate|open|write)\s*\("
                       r"|\bos\.(?:replace|rename|chmod)\s*\(|\bshutil\.(?:copy\w*|move)\s*\(")
 PROTECTED = re.compile(r"(?:\.claude/(?:settings(?:\.local)?\.json|scripts/no-delete-guard\.py)|tests/test_no_delete_guard\.py)(?![\w.-])")
-REMOTE = re.compile(r"(?<![\w.-])(?:[\w.~/-]*/)?(?:ssh|scp|sftp)(?![\w./-])|\brsync\b[^\n;|&]*\s['\"]?(?:\[[0-9A-Fa-f:.%]+\]|[\w.@-]+):|\brsync://")
+REMOTE = re.compile(r"(?<![\w.-])(?:[\w.~/-]*/)?(?:ssh|scp|sftp)(?![\w./:-])|\brsync\b[^\n;|&]*\s['\"]?(?:\[[0-9A-Fa-f:.%]+\]|[\w.@-]+):|\brsync://")
 REMOTE_RULES = (
     ("delete command", re.compile(DELETE_WORD + r"|(?<![\w.-])truncate(?![\w.-])")),
     ("find -delete", re.compile(r"(?<![\w-])-delete(?![\w-])")),
@@ -581,6 +587,24 @@ def interpreter_script(name: str, args: list[str]) -> str | None:
     return None
 
 
+def committed(path: str) -> bool:
+    """Whether git shows the file's real path tracked (plain `H`, so neither assume-unchanged nor
+    skip-worktree) and identical to HEAD in its own repository. Any error or doubt is False."""
+    folder, name = os.path.split(os.path.realpath(path))
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["GIT_OPTIONAL_LOCKS"] = "0"
+    try:
+        listed = subprocess.run(["git", "-C", folder, *GIT_SAFE, "ls-files", "-v", "--", name],
+                                capture_output=True, text=True, timeout=10, env=env)
+        if listed.returncode != 0 or listed.stdout.splitlines() != ["H " + name]:
+            return False
+        same = subprocess.run(["git", "-C", folder, *GIT_SAFE, "diff", "--quiet", "--no-ext-diff", "--no-textconv",
+                               "HEAD", "--", name], capture_output=True, timeout=10, env=env)
+        return same.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def script_problems(tokens: list[str], ctx: Context, relative_ok: bool, depth: int) -> list[str]:
     name = base(tokens[0])
     if INTERPRETER.fullmatch(name):
@@ -624,9 +648,11 @@ def script_problems(tokens: list[str], ctx: Context, relative_ok: bool, depth: i
     if len(raw) > SCRIPT_READ_LIMIT:
         return ["a script too large to inspect (%r)" % script]
     text = raw.decode("utf-8", errors="ignore")
-    found = remote_problems(text)
     trusted = under(os.path.normpath(os.path.abspath(path)), ctx.trusted_roots) or \
         under(os.path.realpath(path), ctx.trusted_roots)
+    if trusted and committed(path):
+        return []
+    found = remote_problems(text)
     if not trusted:
         first_line = text.split("\n", 1)[0]
         if python or (by_path and first_line.startswith("#!") and "python" in first_line):

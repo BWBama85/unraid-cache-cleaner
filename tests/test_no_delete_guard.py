@@ -312,6 +312,56 @@ class GuardDecisionTests(unittest.TestCase):
             self.assertEqual(decide('bash "%s/lib/remote.sh"' % trusted, env=env), "deny")
             self.assertEqual(decide('bash "%s/helper.sh"' % real, env=env), "deny")
 
+    def test_committed_scripts_in_a_trusted_root_run_unchecked(self) -> None:
+        def git(repo: str, *args: str) -> None:
+            subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                            "-c", "commit.gpgsign=false", *args], check=True, capture_output=True)
+
+        with tempfile.TemporaryDirectory() as trusted, tempfile.TemporaryDirectory() as other:
+            git(trusted, "init", "-q")
+            for root in (trusted, other):
+                Path(root, "remote.sh").write_text(REMOTE_DELETE)
+            Path(trusted, "edited.sh").write_text("echo ok\n")
+            Path(trusted, "hidden.sh").write_text("echo ok\n")
+            Path(trusted, "staged.sh").write_text("echo ok\n")
+            git(trusted, "add", "remote.sh", "edited.sh", "hidden.sh", "staged.sh")
+            git(trusted, "commit", "-q", "-m", "scripts")
+            Path(trusted, "untracked.sh").write_text(REMOTE_DELETE)
+            Path(trusted, "edited.sh").write_text(REMOTE_DELETE)
+            git(trusted, "update-index", "--assume-unchanged", "hidden.sh")
+            Path(trusted, "hidden.sh").write_text(REMOTE_DELETE)
+            Path(trusted, "staged.sh").write_text(REMOTE_DELETE)
+            git(trusted, "add", "staged.sh")
+            env = {"NO_DELETE_GUARD_TRUSTED_ROOTS": trusted}
+            cases = (
+                (trusted, "remote.sh", "allow"),
+                (trusted, "untracked.sh", "deny"),
+                (trusted, "edited.sh", "deny"),
+                (trusted, "hidden.sh", "deny"),
+                (trusted, "staged.sh", "deny"),
+                (other, "remote.sh", "deny"),
+            )
+            for root, name, expected in cases:
+                with self.subTest(script=name, root=root):
+                    self.assertEqual(decide('bash "%s"' % Path(root, name), env=env), expected)
+            self.assertEqual(decide('bash "%s"; %s' % (Path(trusted, "remote.sh"), REMOTE_DELETE.strip()),
+                                    env=env), "deny")
+
+    def test_a_url_scheme_is_not_a_remote_command(self) -> None:
+        with tempfile.TemporaryDirectory() as trusted:
+            script = Path(trusted, "slug.sh")
+            script.write_text('case "$u" in\n  ssh://git@*/*/*) s="${u#ssh://git@}" ;;\nesac\n'
+                              'rm -f "$tmp"\nmv "$a" "$b"\nprintf x > "$out"\n')
+            env = {"NO_DELETE_GUARD_TRUSTED_ROOTS": trusted}
+            self.assertEqual(decide('bash "%s"' % script, env=env), "allow")
+        for command in ("git remote set-url origin ssh://git@github.com/o/r.git; rm -f /tmp/x",
+                        "echo git+ssh://host/r > /tmp/u.txt"):
+            with self.subTest(command=command):
+                self.assertEqual(decide(command), "allow")
+        for command in ("ssh ssh://%s 'rm -rf /mnt/user/x'" % HOST, "sftp://x; ssh %s 'rm -f /mnt/x'" % HOST):
+            with self.subTest(command=command):
+                self.assertEqual(decide(command), "deny")
+
     def test_files_that_are_only_arguments_are_not_inspected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             noisy = Path(tmp, "noisy.py")
