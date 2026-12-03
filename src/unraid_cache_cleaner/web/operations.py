@@ -14,7 +14,7 @@ import time
 from typing import Callable, Dict, List, Optional
 from urllib.parse import parse_qs
 
-from ..extractor import DEFERRED_INCOMPLETE, EXTRACTED, FAILED
+from ..extractor import DEFERRED_INCOMPLETE, EXTRACTED, FAILED, FUTURE_MTIME_MESSAGE
 from ..logbuffer import RingBufferHandler
 from ..state import CLAIM_TTL_SECONDS
 from .components import _number
@@ -216,6 +216,8 @@ class OperationsViewer:
                 outcome=row.get("status"), outcome_message=row.get("message"),
                 outcome_at=_number(row.get("occurred_at")),
             )
+            if row.get("message") == FUTURE_MTIME_MESSAGE:
+                entry["future_mtime"] = True
         for entry in merged.values():
             entry["state"] = self._archive_state(entry)
             stamps = [t for t in (entry["extracted_at"], entry["claimed_at"], entry["outcome_at"]) if t is not None]

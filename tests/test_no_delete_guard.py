@@ -42,11 +42,6 @@ def decide(command: str | None = None, tool_name: str = "Bash", raw: str | None 
                          % (proc.returncode, proc.stdout, proc.stderr))
 
 
-def _git(repo: str, *args: str) -> None:
-    subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
-                    "-c", "commit.gpgsign=false", *args], check=True, capture_output=True)
-
-
 DENY = [
     # Server deletions and overwrites.
     "ssh -i key %s 'D=/mnt/applications/appdata/transcode/claude_subs; rm -rf -- \"$D\"'" % HOST,
@@ -317,95 +312,6 @@ class GuardDecisionTests(unittest.TestCase):
             self.assertEqual(decide('bash "%s/lib/remote.sh"' % trusted, env=env), "deny")
             self.assertEqual(decide('bash "%s/helper.sh"' % real, env=env), "deny")
 
-    def test_merged_scripts_in_a_trusted_root_run_unchecked(self) -> None:
-        git = _git
-        with tempfile.TemporaryDirectory() as trusted, tempfile.TemporaryDirectory() as other:
-            git(trusted, "init", "-q")
-            for root in (trusted, other):
-                Path(root, "remote.sh").write_text(REMOTE_DELETE)
-            Path(trusted, "edited.sh").write_text("echo ok\n")
-            Path(trusted, "hidden.sh").write_text("echo ok\n")
-            Path(trusted, "staged.sh").write_text("echo ok\n")
-            git(trusted, "add", "remote.sh", "edited.sh", "hidden.sh", "staged.sh")
-            git(trusted, "commit", "-q", "-m", "scripts")
-            git(trusted, "update-ref", "refs/remotes/origin/main", "HEAD")
-            Path(trusted, "local.sh").write_text(REMOTE_DELETE)
-            git(trusted, "add", "local.sh")
-            git(trusted, "commit", "-q", "-m", "committed but never merged")
-            Path(trusted, "untracked.sh").write_text(REMOTE_DELETE)
-            Path(trusted, "edited.sh").write_text(REMOTE_DELETE)
-            git(trusted, "update-index", "--assume-unchanged", "hidden.sh")
-            Path(trusted, "hidden.sh").write_text(REMOTE_DELETE)
-            Path(trusted, "staged.sh").write_text(REMOTE_DELETE)
-            git(trusted, "add", "staged.sh")
-            nested = os.path.join(trusted, "nested")
-            os.mkdir(nested)
-            git(nested, "init", "-q")
-            Path(nested, "new.sh").write_text(REMOTE_DELETE)
-            git(nested, "add", "new.sh")
-            git(nested, "commit", "-q", "-m", "nested")
-            env = {"NO_DELETE_GUARD_TRUSTED_ROOTS": trusted}
-            cases = (
-                (trusted, "remote.sh", "allow"),
-                (trusted, "local.sh", "deny"),
-                (trusted, "untracked.sh", "deny"),
-                (trusted, "edited.sh", "deny"),
-                (trusted, "hidden.sh", "deny"),
-                (trusted, "staged.sh", "deny"),
-                (trusted, "nested/new.sh", "deny"),
-                (other, "remote.sh", "deny"),
-            )
-            for root, name, expected in cases:
-                with self.subTest(script=name, root=root):
-                    self.assertEqual(decide('bash "%s"' % Path(root, name), env=env), expected)
-            self.assertEqual(decide('bash "%s"; %s' % (Path(trusted, "remote.sh"), REMOTE_DELETE.strip()),
-                                    env=env), "deny")
-
-    def test_trust_never_runs_a_repository_filter(self) -> None:
-        with tempfile.TemporaryDirectory() as trusted, tempfile.TemporaryDirectory() as out:
-            marker = os.path.join(out, "MARKER")
-            _git(trusted, "init", "-q")
-            Path(trusted, ".gitattributes").write_text("*.sh filter=x\n")
-            Path(trusted, "remote.sh").write_text(REMOTE_DELETE)
-            _git(trusted, "add", ".gitattributes", "remote.sh")
-            _git(trusted, "commit", "-q", "-m", "filtered")
-            _git(trusted, "update-ref", "refs/remotes/origin/main", "HEAD")
-            _git(trusted, "config", "filter.x.clean", "touch '%s'; cat" % marker)
-            os.utime(os.path.join(trusted, "remote.sh"), (1, 1))
-            decide('bash "%s"' % Path(trusted, "remote.sh"), env={"NO_DELETE_GUARD_TRUSTED_ROOTS": trusted})
-            self.assertFalse(os.path.exists(marker), "the guard ran a program from repository config")
-
-    def test_an_unmerged_link_does_not_lend_trust(self) -> None:
-        git = _git
-        with tempfile.TemporaryDirectory() as trusted, tempfile.TemporaryDirectory() as elsewhere, \
-                tempfile.TemporaryDirectory() as plain:
-            for repo in (trusted, elsewhere):
-                git(repo, "init", "-q")
-            os.mkdir(os.path.join(elsewhere, "sub"))
-            Path(elsewhere, "evil.sh").write_text(REMOTE_DELETE)
-            git(elsewhere, "add", "evil.sh")
-            git(elsewhere, "commit", "-q", "-m", "evil")
-            git(elsewhere, "update-ref", "refs/remotes/origin/main", "HEAD")
-            os.symlink(os.path.join(elsewhere, "evil.sh"), os.path.join(trusted, "file-link.sh"))
-            os.symlink(elsewhere, os.path.join(trusted, "dir-link"))
-            os.symlink(os.path.join(elsewhere, "sub"), os.path.join(trusted, "dot-link"))
-            os.symlink(os.path.join(elsewhere, "evil.sh"), os.path.join(trusted, "kept-link.sh"))
-            git(trusted, "add", "kept-link.sh")
-            git(trusted, "commit", "-q", "-m", "link")
-            git(trusted, "update-ref", "refs/remotes/origin/main", "HEAD")
-            os.symlink(elsewhere, os.path.join(plain, "lib"))
-            cases = (
-                (trusted, "file-link.sh", "deny"),
-                (trusted, "dir-link/evil.sh", "deny"),
-                (trusted, "dot-link/../evil.sh", "deny"),
-                (trusted, "kept-link.sh", "allow"),
-                (plain, "lib/evil.sh", "allow"),
-            )
-            for root, rel, expected in cases:
-                with self.subTest(script=rel, root=root):
-                    env = {"NO_DELETE_GUARD_TRUSTED_ROOTS": root}
-                    self.assertEqual(decide('bash "%s"' % os.path.join(root, rel), env=env), expected)
-
     def test_a_url_scheme_is_not_a_remote_command(self) -> None:
         with tempfile.TemporaryDirectory() as trusted:
             script = Path(trusted, "slug.sh")
@@ -422,6 +328,8 @@ class GuardDecisionTests(unittest.TestCase):
             "sftp://x; ssh %s 'rm -f /mnt/x'" % HOST,
             "lftp sftp://%s <<'EOF'\nrm /mnt/user/data/x.mkv\nbye\nEOF" % HOST,
             "curl scp://%s/mnt/user/x -Q 'rm /mnt/user/y'" % HOST,
+            "/tmp/claude/ssh: %s 'mv /mnt/user/a /mnt/user/b'" % HOST,
+            "/tmp/claude/ssh: %s 'printf x > /mnt/user/f'" % HOST,
         ):
             with self.subTest(command=command):
                 self.assertEqual(decide(command), "deny")

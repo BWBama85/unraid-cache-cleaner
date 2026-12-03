@@ -46,6 +46,11 @@ DEFERRED_INCOMPLETE = "deferred_incomplete"
 SKIPPED_PRESENT = "skipped_present"
 FAILED = "failed"
 
+#: The deferral message when a volume's mtime is ahead of the clock (#112): the settle
+#: check cannot pass until that time does. The web extraction page keys its
+#: "future mtime" flag on it, since such an archive is never claimed into the ledger.
+FUTURE_MTIME_MESSAGE = "newest volume mtime is in the future; deferred until it passes"
+
 
 class ExtractorError(RuntimeError):
     """Raised when archive extraction cannot proceed safely."""
@@ -411,13 +416,12 @@ class Extractor:
                     )
                     continue
                 if (now - newest_mtime) < self.config.extract_min_age_seconds:
-                    results.append(
-                        ExtractionResult(
-                            archive,
-                            DEFERRED_INCOMPLETE,
-                            "younger than EXTRACT_MIN_AGE_SECONDS; deferred",
-                        )
+                    message = (
+                        FUTURE_MTIME_MESSAGE
+                        if newest_mtime > now
+                        else "younger than EXTRACT_MIN_AGE_SECONDS; deferred"
                     )
+                    results.append(ExtractionResult(archive, DEFERRED_INCOMPLETE, message))
                     continue
                 results.append(
                     self._extract_one(

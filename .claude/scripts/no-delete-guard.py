@@ -27,11 +27,9 @@ Fails closed. Refuses when
     .claude/scripts/no-delete-guard.py, tests/test_no_delete_guard.py) by redirect, a writing
     command (tee, cp, mv, sed -i, chmod, git checkout, ...) or Python file APIs.
 Scripts under the trusted roots (~/.claude/scripts and <project>/.claude/scripts, or
-NO_DELETE_GUARD_TRUSTED_ROOTS in the hook's environment) get only the remote check, and skip even
-that when their bytes equal their blob on the repository's origin default branch (merged, compared
-with --no-filters) and every symlink on the way from the root is merged too or outside any work
-tree. A script is under a root when its invoked path or its real path is inside it. An ssh:// or
-git+ssh:// URL does not count as running ssh; sftp:// and scp:// still count as remote. The interpreter that runs a script
+NO_DELETE_GUARD_TRUSTED_ROOTS in the hook's environment) get only the remote check; a script is
+trusted when its invoked path or its real path is inside a root. An ssh:// or git+ssh:// URL does
+not count as running ssh; sftp:// and scp:// still count as remote. The interpreter that runs a script
 decides how it is checked, not its file name. Heredoc bodies are checked only when fed to a shell or
 Python (or written to a .sh/.py file); other bodies are data.
 The project is CLAUDE_PROJECT_DIR, else the payload's cwd; scripts resolve against the payload's
@@ -46,9 +44,7 @@ import json
 import os
 import re
 import shlex
-import subprocess
 import sys
-from typing import Optional
 
 TEMP_ROOTS = ("/tmp", "/private/tmp", "/var/folders", "/private/var/folders")
 DELETE_COMMANDS = {"rm", "rmdir", "unlink", "shred", "srm"}
@@ -71,8 +67,6 @@ WORD_BREAKS = SEPARATORS | set(" \t`")
 MAX_DEPTH = 4
 SCRIPT_READ_LIMIT = 2 * 1024 * 1024
 SELF = os.path.realpath(__file__)
-#: Config overrides for the git reads behind trust: none of these may run a program from repo config.
-GIT_SAFE = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "diff.external=")
 
 DELETE_WORD = r"(?<![\w.$-])(?:[\w.~/-]*/)?(?:rm|rmdir|unlink|shred|srm)(?![\w./-])"
 EMBEDDED_DELETE = re.compile(DELETE_WORD)
@@ -85,7 +79,7 @@ PY_WRITE = re.compile(r"\bopen\s*\([^)]*['\"][rbt]*[wax+][rbt+]*['\"]|\.write_(?
                       r"|\bos\.(?:truncate|ftruncate|open|write)\s*\("
                       r"|\bos\.(?:replace|rename|chmod)\s*\(|\bshutil\.(?:copy\w*|move)\s*\(")
 PROTECTED = re.compile(r"(?:\.claude/(?:settings(?:\.local)?\.json|scripts/no-delete-guard\.py)|tests/test_no_delete_guard\.py)(?![\w.-])")
-REMOTE = re.compile(r"(?<![\w.-])(?:[\w.~/-]*/)?(?:ssh(?![\w./:-])|(?:scp|sftp)(?![\w./-]))|\brsync\b[^\n;|&]*\s['\"]?(?:\[[0-9A-Fa-f:.%]+\]|[\w.@-]+):|\brsync://")
+REMOTE = re.compile(r"(?<![\w.-])(?:[\w.~/-]*/)?(?:ssh|scp|sftp)(?![\w./-]|(?<=ssh)://)|\brsync\b[^\n;|&]*\s['\"]?(?:\[[0-9A-Fa-f:.%]+\]|[\w.@-]+):|\brsync://")
 REMOTE_RULES = (
     ("delete command", re.compile(DELETE_WORD + r"|(?<![\w.-])truncate(?![\w.-])")),
     ("find -delete", re.compile(r"(?<![\w-])-delete(?![\w-])")),
@@ -588,66 +582,6 @@ def interpreter_script(name: str, args: list[str]) -> str | None:
     return None
 
 
-def _git(folder: str, *args: str, data: Optional[str] = None) -> subprocess.CompletedProcess:
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env.update(GIT_OPTIONAL_LOCKS="0", LC_ALL="C")
-    return subprocess.run(["git", "-C", folder, *GIT_SAFE, *args], capture_output=True, text=True,
-                          timeout=10, env=env, input=data)
-
-
-def merged(path: str, *, resolve: bool = True) -> bool:
-    """Whether the bytes at ``path`` (its real path, or with resolve=False the entry itself, so a
-    symlink is judged by its target text) equal its blob on the repository's origin default
-    branch: merged, not merely committed locally. Hashed with --no-filters, so no program from the
-    repository's config ever runs. Any error or doubt is False."""
-    target = os.path.realpath(path) if resolve else os.path.join(
-        os.path.realpath(os.path.dirname(os.path.abspath(path))), os.path.basename(path))
-    folder, name = os.path.split(target)
-    try:
-        ref = next((r for r in ("refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master")
-                    if _git(folder, "rev-parse", "--verify", "--quiet", r + "^{commit}").returncode == 0), None)
-        if ref is None:
-            return False
-        if os.path.islink(target):
-            local = _git(folder, "hash-object", "--no-filters", "--stdin", data=os.readlink(target))
-        else:
-            local = _git(folder, "hash-object", "--no-filters", "--", name)
-        upstream = _git(folder, "rev-parse", "--verify", "--quiet", "%s:./%s" % (ref, name))
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return False
-    return local.returncode == 0 and upstream.returncode == 0 and local.stdout.strip() == upstream.stdout.strip() != ""
-
-
-def outside_work_tree(folder: str) -> bool:
-    """True only when git positively answers that ``folder`` is in no repository."""
-    try:
-        probe = _git(folder, "rev-parse", "--is-inside-work-tree")
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return probe.returncode == 128 and "not a git repository" in probe.stderr
-
-
-def links_merged(path: str, roots: set[str]) -> bool:
-    """Every symlink between the trusted root and the invoked script is merged where it lives, or
-    lies outside any work tree (the operator's own install), so an unmerged link cannot lend a
-    root's trust to a script merged somewhere else. A ``..`` component is refused: the kernel
-    follows a link before applying it, so a textual walk would skip that link."""
-    if ".." in path.split("/"):
-        return False
-    invoked = os.path.normpath(os.path.abspath(path))
-    root = next((r for r in sorted(roots, key=len, reverse=True) if invoked.startswith(r + "/")), None)
-    if root is None:
-        return True
-    current = root
-    for part in invoked[len(root) + 1:].split("/"):
-        current = os.path.join(current, part)
-        if os.path.islink(current) and not (
-            merged(current, resolve=False) or outside_work_tree(os.path.dirname(current))
-        ):
-            return False
-    return True
-
-
 def script_problems(tokens: list[str], ctx: Context, relative_ok: bool, depth: int) -> list[str]:
     name = base(tokens[0])
     if INTERPRETER.fullmatch(name):
@@ -694,8 +628,6 @@ def script_problems(tokens: list[str], ctx: Context, relative_ok: bool, depth: i
     trusted = under(os.path.normpath(os.path.abspath(path)), ctx.trusted_roots) or \
         under(os.path.realpath(path), ctx.trusted_roots)
     found = remote_problems(text)
-    if trusted and found and merged(path) and links_merged(path, ctx.trusted_roots):
-        return []
     if not trusted:
         first_line = text.split("\n", 1)[0]
         if python or (by_path and first_line.startswith("#!") and "python" in first_line):

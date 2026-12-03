@@ -31,7 +31,9 @@ from unraid_cache_cleaner.state import (  # noqa: E402
 from unraid_cache_cleaner.web import DuplicateReportServer, DuplicateReportViewer, OperationsViewer  # noqa: E402
 from unraid_cache_cleaner.web.viewer import file_report_provider  # noqa: E402
 
+import test_extractor as tx  # noqa: E402
 import test_web_actions as wa  # noqa: E402
+from unraid_cache_cleaner.extractor import Extractor  # noqa: E402
 
 NOW = 1_800_000_000.0
 GRACE = 3600
@@ -275,7 +277,7 @@ class ExtractionTests(_Tmp):
         store.complete_extraction(
             Path("/data/done.rar"), [Path("/data/done/movie.mkv")], NOW - 90, token=done.token
         )
-        store.claim_extraction(Path("/data/busy.rar"), NOW - 10, size=60, mtime=NOW + 999)
+        store.claim_extraction(Path("/data/busy.rar"), NOW - 10, size=60, mtime=NOW - 400)
         store.claim_extraction(Path("/data/stale.rar"), NOW - CLAIM_TTL_SECONDS, size=1, mtime=NOW - 9999)
         store.record_actions(
             [
@@ -314,7 +316,7 @@ class ExtractionTests(_Tmp):
         )
         self.assertEqual(payload["counts"], {"extracted": 1, "deferred": 1, "failed": 1})
         busy = next(a for a in payload["archives"] if a["archive_path"] == "/data/busy.rar")
-        self.assertTrue(busy["future_mtime"])
+        self.assertFalse(busy["future_mtime"])
         outputs = {o["output_path"]: o for o in payload["outputs"]}
         self.assertEqual(outputs["/data/done/movie.mkv"]["protect_until"], NOW - 90 + PROTECT)
         self.assertTrue(outputs["/data/done/movie.mkv"]["protected"])
@@ -331,6 +333,29 @@ class ExtractionTests(_Tmp):
         self.assertNotIn(token, raw.decode("utf-8"))
         self.assertNotIn(token, page.decode("utf-8"))
         self.assertNotIn("token", raw.decode("utf-8"))
+
+    def test_future_mtime_archive_is_flagged_from_the_real_deferral(self) -> None:
+        with tx._Fixture() as fx:
+            archive = fx.write_rar("rel/movie.rar")
+            os.utime(archive, (NOW + 5000, NOW + 5000))
+            config = fx.config(extract_min_age_seconds=300)
+            results = Extractor(config, tool=tx.FakeTool(), clock=lambda: NOW).extract_all(
+                (fx.watch_root,), dry_run=False
+            )
+            store = StateStore(config.state_db_path)
+            self.addCleanup(store._connection.close)
+            store.record_actions(
+                [ActionRecord(r.archive, "extract", r.status, 0, r.message) for r in results], NOW
+            )
+            ops = OperationsViewer(
+                extraction_ledger=ExtractionLedgerReader(config.state_db_path), extract_enabled=True,
+                clock=lambda: NOW,
+            )
+            payload = ops.extraction_api()
+            html = ops.render_extraction_html()
+        (entry,) = payload["archives"]
+        self.assertEqual((entry["state"], entry["future_mtime"]), ("deferred", True))
+        self.assertIn("future mtime", html)
 
     def test_failure_message_is_escaped(self) -> None:
         self._seed()
