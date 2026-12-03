@@ -294,6 +294,9 @@ class Config:
     # positional Config(...) calls and from_env keep working.
     hash_cache_enabled: bool = True
     hash_cache_path: Path = Path("/config/hash-cache.sqlite3")
+    # Lines of this process's log the web ``/logs`` page keeps in memory (#118); 0
+    # disables the buffer and hides the page. Capped at ``logbuffer.MAX_BUFFER_LINES``.
+    web_log_buffer_lines: int = 2000
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -362,6 +365,7 @@ class Config:
             hash_cache_path=Path(
                 os.getenv("HASH_CACHE_PATH", "/config/hash-cache.sqlite3")
             ),
+            web_log_buffer_lines=max(0, _parse_int(os.getenv("WEB_LOG_BUFFER_LINES"), 2000)),
         )
         config.ensure_directories()
         return config

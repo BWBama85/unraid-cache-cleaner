@@ -18,9 +18,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from unraid_cache_cleaner.logbuffer import RingBufferHandler  # noqa: E402
 from unraid_cache_cleaner.web import (  # noqa: E402
     DuplicateReportServer,
     DuplicateReportViewer,
+    OperationsViewer,
     render_actions_html,
     render_report_html,
 )
@@ -132,7 +134,7 @@ class NavShellTests(unittest.TestCase):
         return ReportRescanService(lambda: None, Path(self._tmp.name) / "r.lock", spawn=lambda t: t())
 
     @contextmanager
-    def _full_server(self, *, rescan=True):
+    def _full_server(self, *, rescan=True, operations=None):
         payload = wa._untracked_payload()
         service = wa._service(payload)
         viewer = DuplicateReportViewer(
@@ -142,15 +144,21 @@ class NavShellTests(unittest.TestCase):
             action_history=lambda: [],
         )
         with _serve_viewer(
-            viewer, reclaim_service=service, rescan_service=self._rescan() if rescan else None
+            viewer,
+            reclaim_service=service,
+            rescan_service=self._rescan() if rescan else None,
+            operations=operations,
         ) as base:
             yield base
 
     def test_every_registered_page_marks_itself_active(self) -> None:
         registered = [entry.path for entry in NAV_ENTRIES]
-        self.assertEqual(registered, ["/", "/actions", "/actions/rescan"])
+        self.assertEqual(
+            registered, ["/", "/actions", "/actions/rescan", "/cleanup", "/extraction", "/logs"]
+        )
         auth = {"X-Action-Token": "tok"}
-        with self._full_server() as base:
+        operations = OperationsViewer(extract_enabled=True, log_buffer=RingBufferHandler(10))
+        with self._full_server(operations=operations) as base:
             pages = {path: _fetch(base + path, auth) for path in registered + ["/index.html"]}
         for path, (status, body) in pages.items():
             html = body.decode("utf-8")

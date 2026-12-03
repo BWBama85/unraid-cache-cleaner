@@ -1,0 +1,487 @@
+"""The cleanup (#116), extraction (#117) and logs (#118) pages, their read-only state
+readers, the log buffer, and the atomic run-report writer."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from contextlib import contextmanager
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from unraid_cache_cleaner import cli, fileio, logbuffer  # noqa: E402
+from unraid_cache_cleaner.logbuffer import RingBufferHandler  # noqa: E402
+from unraid_cache_cleaner.models import ActionRecord, FileRecord  # noqa: E402
+from unraid_cache_cleaner.state import (  # noqa: E402
+    CLAIM_TTL_SECONDS,
+    CleanupStateReader,
+    ExtractionLedgerReader,
+    StateStore,
+)
+from unraid_cache_cleaner.web import DuplicateReportServer, DuplicateReportViewer, OperationsViewer  # noqa: E402
+from unraid_cache_cleaner.web.viewer import file_report_provider  # noqa: E402
+
+import test_web_actions as wa  # noqa: E402
+
+NOW = 1_800_000_000.0
+GRACE = 3600
+MIN_AGE = 600
+PROTECT = 86400
+
+
+def _fetch(url: str, headers=None):
+    request = urllib.request.Request(url, headers=headers or {})
+    try:
+        with urllib.request.urlopen(request, timeout=5) as resp:
+            return resp.status, resp.headers, resp.read()
+    except urllib.error.HTTPError as err:
+        with err:
+            return err.code, err.headers, err.read()
+
+
+def _nav_paths(html: str) -> list:
+    import re
+
+    nav = re.search(r'<nav aria-label="Pages">(.*?)</nav>', html, re.S)
+    return re.findall(r'<a href="([^"]+)"', nav.group(1)) if nav else []
+
+
+@contextmanager
+def _serve(operations, **kwargs):
+    viewer = kwargs.pop("viewer", None) or DuplicateReportViewer(lambda: None)
+    server = DuplicateReportServer("127.0.0.1", 0, viewer, operations=operations, **kwargs)
+    server.start_background()
+    try:
+        yield f"http://127.0.0.1:{server.port}"
+    finally:
+        server.shutdown()
+
+
+class _Tmp(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.db = self.dir / "state.sqlite3"
+
+    def store(self) -> StateStore:
+        store = StateStore(self.db)
+        self.addCleanup(store._connection.close)
+        return store
+
+
+# --------------------------------------------------------------------------- #
+# #116 cleanup                                                                 #
+# --------------------------------------------------------------------------- #
+
+class CleanupTests(_Tmp):
+    REPORT = {
+        "started_at": NOW - 30, "finished_at": NOW - 10, "dry_run": True, "watch_roots": ["/data"],
+        "torrent_count": 4, "protected_dir_count": 2, "tracked_file_count": 9, "scanned_file_count": 12,
+        "orphan_candidate_count": 3, "eligible_count": 1, "actions": [], "warnings": ["w <b>"], "errors": [],
+    }
+
+    def _seed(self) -> None:
+        store = self.store()
+        store.sync_candidates(
+            {
+                Path("/data/ready.mkv"): FileRecord(Path("/data/ready.mkv"), 10, NOW - MIN_AGE),
+                Path("/data/young.mkv"): FileRecord(Path("/data/young.mkv"), 20, NOW - 60),
+                Path("/data/future.mkv"): FileRecord(Path("/data/future.mkv"), 30, NOW + 5000),
+            },
+            NOW - GRACE,
+        )
+        store.record_actions(
+            [
+                ActionRecord(Path("/data/old.mkv"), "delete", "would_delete", 5, "dry-run mode"),
+                ActionRecord(Path("/data/a.rar"), "extract", "extracted", 0, "ok"),
+                ActionRecord(Path("/data/b.rar"), "extract", "skipped_present", 0, "already extracted"),
+                ActionRecord(Path("/m/x.mkv"), "web-reclaim:filesystem", "deleted", 7, "ok"),
+            ],
+            NOW - 20,
+        )
+        (self.dir / "last-run.json").write_text(json.dumps(self.REPORT))
+
+    def _ops(self, now: float = NOW) -> OperationsViewer:
+        return OperationsViewer(
+            report=file_report_provider(self.dir / "last-run.json", label="cleanup run report"),
+            cleanup_state=CleanupStateReader(self.db),
+            orphan_grace_seconds=GRACE,
+            min_file_age_seconds=MIN_AGE,
+            clock=lambda: now,
+        )
+
+    def test_api_returns_summary_candidates_timers_and_cleaner_actions(self) -> None:
+        self._seed()
+        with _serve(self._ops()) as base:
+            status, _, body = _fetch(base + "/api/cleanup")
+        payload = json.loads(body)
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["available"])
+        self.assertTrue(payload["state_available"])
+        self.assertEqual(payload["report"]["eligible_count"], 1)
+        by_path = {c["path"]: c for c in payload["candidates"]}
+        self.assertTrue(by_path["/data/ready.mkv"]["eligible"])
+        self.assertEqual(by_path["/data/young.mkv"]["age_remaining_seconds"], MIN_AGE - 60)
+        self.assertFalse(by_path["/data/young.mkv"]["eligible"])
+        self.assertTrue(by_path["/data/future.mkv"]["future_mtime"])
+        self.assertEqual(by_path["/data/future.mkv"]["eligible_at"], NOW + 5000 + MIN_AGE)
+        actions = [(a["action"], a["status"]) for a in payload["actions"]]
+        self.assertIn(("delete", "would_delete"), actions)
+        self.assertIn(("extract", "extracted"), actions)
+        self.assertNotIn(("extract", "skipped_present"), actions)
+        self.assertFalse(any(a.startswith("web-reclaim:") for a, _ in actions))
+
+    def test_grace_and_age_thresholds_match_the_deletion_query(self) -> None:
+        store = self.store()
+        store.sync_candidates({Path("/data/x"): FileRecord(Path("/data/x"), 1, NOW - MIN_AGE)}, NOW - GRACE)
+        exact = self._ops(NOW).cleanup_api()["candidates"][0]
+        before = self._ops(NOW - 1).cleanup_api()["candidates"][0]
+        self.assertTrue(exact["eligible"])
+        self.assertFalse(before["eligible"])
+        eligible = store.get_eligible_candidates(NOW, orphan_grace_seconds=GRACE, min_file_age_seconds=MIN_AGE)
+        self.assertEqual([c.path for c in eligible], [Path("/data/x")])
+
+    def test_html_renders_summary_candidates_and_escapes(self) -> None:
+        self._seed()
+        with _serve(self._ops()) as base:
+            status, headers, body = _fetch(base + "/cleanup")
+        html = body.decode("utf-8")
+        self.assertEqual(status, 200)
+        self.assertIn("w &lt;b&gt;", html)
+        self.assertIn("future mtime", html)
+        self.assertIn("/data/ready.mkv", html)
+        self.assertIn("form-action 'none'", headers["Content-Security-Policy"])
+        self.assertIn("as of 2027-01-15 08:00:00 UTC", html)
+
+    def test_missing_report_and_db_render_empty_states(self) -> None:
+        with _serve(self._ops()) as base:
+            api = json.loads(_fetch(base + "/api/cleanup")[2])
+            status, _, body = _fetch(base + "/cleanup")
+        self.assertFalse(api["available"])
+        self.assertFalse(api["state_available"])
+        self.assertEqual(api["candidates"], [])
+        self.assertEqual(status, 200)
+        self.assertIn("No cleanup run recorded yet", body.decode("utf-8"))
+        self.assertFalse(self.db.exists(), "a page load must never create the state DB")
+
+    def test_report_without_db_and_db_without_report_are_independent(self) -> None:
+        (self.dir / "last-run.json").write_text(json.dumps(self.REPORT))
+        only_report = self._ops().cleanup_api()
+        self.assertTrue(only_report["available"])
+        self.assertFalse(only_report["state_available"])
+        (self.dir / "last-run.json").write_text("{torn")
+        self.store().sync_candidates({Path("/data/x"): FileRecord(Path("/data/x"), 1, NOW)}, NOW)
+        only_db = self._ops().cleanup_api()
+        self.assertFalse(only_db["available"])
+        self.assertTrue(only_db["state_available"])
+        self.assertEqual(len(only_db["candidates"]), 1)
+
+    def test_corrupt_db_reads_as_unavailable(self) -> None:
+        self.db.write_bytes(b"not a sqlite database" * 100)
+        self.assertIsNone(CleanupStateReader(self.db)())
+        self.assertIsNone(ExtractionLedgerReader(self.db)())
+        self.assertFalse(ExtractionLedgerReader(self.db).has_ledger_rows())
+
+    def test_report_auth_gates_page_and_api(self) -> None:
+        self._seed()
+        service = wa._service(wa._untracked_payload())
+        with _serve(self._ops(), reclaim_service=service, report_auth=True) as base:
+            page = _fetch(base + "/cleanup")
+            api = _fetch(base + "/api/cleanup")
+            head = urllib.request.urlopen(
+                urllib.request.Request(base + "/api/cleanup", method="HEAD", headers={"X-Action-Token": "tok"}),
+                timeout=5,
+            )
+            ok = _fetch(base + "/api/cleanup", {"X-Action-Token": "tok"})
+        self.assertEqual(page[0], 403)
+        self.assertIn('name="next" value="/cleanup"', page[2].decode("utf-8"))
+        self.assertEqual(api[:1] + (api[2],), (403, b'{"message": "this view requires authentication"}'))
+        self.assertEqual(head.status, 200)
+        self.assertEqual(ok[0], 200)
+
+    def test_gate_runs_before_any_read(self) -> None:
+        reads = []
+
+        def spy():
+            reads.append(1)
+            return None
+
+        ops = OperationsViewer(report=spy, cleanup_state=spy, extraction_ledger=spy)
+        with _serve(ops, report_auth=True) as base:
+            for path in ("/cleanup", "/api/cleanup", "/extraction", "/api/extraction"):
+                self.assertEqual(_fetch(base + path)[0], 403)
+        self.assertEqual(reads, [])
+
+
+class AtomicReportWriterTests(_Tmp):
+    def test_publishes_readable_json_and_keeps_old_file_on_failure(self) -> None:
+        target = self.dir / "last-run.json"
+        fileio.atomic_write_text(target, '{"n": 1}')
+        self.assertEqual(json.loads(target.read_text()), {"n": 1})
+        self.assertEqual(os.stat(target).st_mode & 0o777, 0o644)
+        os.chmod(target, 0o640)
+        with mock.patch.object(fileio.os, "replace", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                fileio.atomic_write_text(target, '{"n": 2}')
+        self.assertEqual(json.loads(target.read_text()), {"n": 1})
+        self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ["last-run.json"])
+        fileio.atomic_write_text(target, '{"n": 3}')
+        self.assertEqual(os.stat(target).st_mode & 0o777, 0o640)
+
+    def test_cleaner_service_writes_through_the_atomic_writer(self) -> None:
+        from unraid_cache_cleaner.models import RunReport
+        from unraid_cache_cleaner.service import CleanerService
+
+        config = mock.Mock(report_path=self.dir / "last-run.json")
+        service = CleanerService(config, client=mock.Mock(), state_store=mock.Mock())
+        report = RunReport(
+            started_at=1.0, finished_at=2.0, dry_run=True, watch_roots=(Path("/data"),), torrent_count=0,
+            protected_dir_count=0, tracked_file_count=0, scanned_file_count=0, orphan_candidate_count=0,
+            eligible_count=0, actions=[], warnings=[], errors=[],
+        )
+        with mock.patch("unraid_cache_cleaner.service.atomic_write_text", wraps=fileio.atomic_write_text) as spy:
+            service.write_report(report)
+        spy.assert_called_once()
+        self.assertEqual(json.loads((self.dir / "last-run.json").read_text())["watch_roots"], ["/data"])
+
+
+# --------------------------------------------------------------------------- #
+# #117 extraction                                                              #
+# --------------------------------------------------------------------------- #
+
+class ExtractionTests(_Tmp):
+    def _seed(self) -> None:
+        store = self.store()
+        done = store.claim_extraction(Path("/data/done.rar"), NOW - 100, size=50, mtime=NOW - 200)
+        store.complete_extraction(
+            Path("/data/done.rar"), [Path("/data/done/movie.mkv")], NOW - 90, token=done.token
+        )
+        store.claim_extraction(Path("/data/busy.rar"), NOW - 10, size=60, mtime=NOW + 999)
+        store.claim_extraction(Path("/data/stale.rar"), NOW - CLAIM_TTL_SECONDS, size=1, mtime=NOW - 9999)
+        store.record_actions(
+            [
+                ActionRecord(Path("/data/wait.rar"), "extract", "deferred_incomplete", 0, "volume missing"),
+                ActionRecord(Path("/data/bad.rar"), "extract", "failed", 0, "<script>alert(1)</script>"),
+            ],
+            NOW - 5,
+        )
+        store._connection.execute(
+            "INSERT INTO extraction_outputs (output_path, archive_path, created_at) VALUES (?, ?, ?)",
+            ("/data/gone/old.mkv", "/data/gone.rar", NOW - PROTECT),
+        )
+        store._connection.commit()
+
+    def _ops(self, *, enabled: bool = True) -> OperationsViewer:
+        ledger = ExtractionLedgerReader(self.db)
+        return OperationsViewer(
+            extraction_ledger=ledger, extraction_has_rows=ledger.has_ledger_rows, extract_enabled=enabled,
+            extract_protect_seconds=PROTECT, clock=lambda: NOW,
+        )
+
+    def test_api_merges_ledger_and_outcomes_without_the_claim_token(self) -> None:
+        self._seed()
+        with _serve(self._ops()) as base:
+            status, _, raw = _fetch(base + "/api/extraction")
+            _, _, page = _fetch(base + "/extraction")
+        payload = json.loads(raw)
+        self.assertEqual(status, 200)
+        states = {a["archive_path"]: a["state"] for a in payload["archives"]}
+        self.assertEqual(
+            states,
+            {
+                "/data/done.rar": "extracted", "/data/busy.rar": "claimed", "/data/stale.rar": "claim expired",
+                "/data/wait.rar": "deferred", "/data/bad.rar": "failed",
+            },
+        )
+        self.assertEqual(payload["counts"], {"extracted": 1, "deferred": 1, "failed": 1})
+        busy = next(a for a in payload["archives"] if a["archive_path"] == "/data/busy.rar")
+        self.assertTrue(busy["future_mtime"])
+        outputs = {o["output_path"]: o for o in payload["outputs"]}
+        self.assertEqual(outputs["/data/done/movie.mkv"]["protect_until"], NOW - 90 + PROTECT)
+        self.assertTrue(outputs["/data/done/movie.mkv"]["protected"])
+        self.assertFalse(outputs["/data/gone/old.mkv"]["protected"], "expiry is exclusive at the boundary")
+        token = self.store()._connection.execute(
+            "SELECT token FROM extractions WHERE archive_path = '/data/busy.rar'"
+        ).fetchone()[0]
+        self.assertTrue(token)
+        self.assertNotIn(token, raw.decode("utf-8"))
+        self.assertNotIn(token, page.decode("utf-8"))
+        self.assertNotIn("token", raw.decode("utf-8"))
+
+    def test_failure_message_is_escaped(self) -> None:
+        self._seed()
+        html = self._ops().render_extraction_html()
+        self.assertNotIn("<script>alert(1)</script>", html)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html)
+
+    def test_disabled_and_empty_hides_nav_but_route_answers(self) -> None:
+        self.store()
+        with _serve(self._ops(enabled=False)) as base:
+            status, _, body = _fetch(base + "/extraction")
+        html = body.decode("utf-8")
+        self.assertEqual(status, 200)
+        self.assertNotIn("/extraction", _nav_paths(html))
+        self.assertIn("EXTRACT_ENABLED=false", html)
+
+    def test_disabled_with_history_keeps_nav_and_rows(self) -> None:
+        self._seed()
+        with _serve(self._ops(enabled=False)) as base:
+            _, _, body = _fetch(base + "/extraction")
+        html = body.decode("utf-8")
+        self.assertIn("/extraction", _nav_paths(html))
+        self.assertIn("/data/done.rar", html)
+
+    def test_missing_db_is_unavailable_and_not_created(self) -> None:
+        with _serve(self._ops()) as base:
+            api = json.loads(_fetch(base + "/api/extraction")[2])
+            status, _, body = _fetch(base + "/extraction")
+        self.assertFalse(api["available"])
+        self.assertEqual(status, 200)
+        self.assertIn("not available yet", body.decode("utf-8"))
+        self.assertFalse(self.db.exists())
+
+
+# --------------------------------------------------------------------------- #
+# #118 logs                                                                    #
+# --------------------------------------------------------------------------- #
+
+def _record(name: str, level: int, msg: str) -> logging.LogRecord:
+    return logging.LogRecord(name, level, __file__, 1, msg, None, None)
+
+
+class LogBufferTests(unittest.TestCase):
+    def test_capacity_drops_oldest(self) -> None:
+        handler = RingBufferHandler(2000)
+        for i in range(2100):
+            handler.handle(_record("x", logging.INFO, f"line {i}"))
+        lines = OperationsViewer(log_buffer=handler).logs_api()["lines"]
+        self.assertEqual(len(lines), 2000)
+        self.assertEqual(lines[0]["message"], "line 2099")
+        self.assertEqual(lines[-1]["message"], "line 100")
+
+    def test_concurrent_emit_and_snapshot(self) -> None:
+        handler = RingBufferHandler(500)
+        errors = []
+
+        def emit(n: int) -> None:
+            for i in range(2000):
+                handler.handle(_record(f"t{n}", logging.INFO, str(i)))
+
+        def read() -> None:
+            try:
+                for _ in range(200):
+                    snap = handler.snapshot()
+                    self.assertLessEqual(len(snap), 500)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        threads = [threading.Thread(target=emit, args=(n,)) for n in range(4)] + [threading.Thread(target=read)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [])
+        self.assertEqual(len(handler.snapshot()), 500)
+
+    def test_install_replaces_floors_at_info_and_disables_at_zero(self) -> None:
+        root = logging.getLogger()
+        before = list(root.handlers)
+        self.addCleanup(lambda: root.handlers.__setitem__(slice(None), before))
+        first = logbuffer.install(10, logging.DEBUG)
+        second = logbuffer.install(10, logging.DEBUG)
+        self.assertEqual([h for h in root.handlers if isinstance(h, RingBufferHandler)], [second])
+        self.assertIsNot(first, second)
+        self.assertIs(logbuffer.active_buffer(), second)
+        self.assertEqual(second.level, logging.INFO)
+        self.assertIsNone(logbuffer.install(0, logging.INFO))
+        self.assertIsNone(logbuffer.active_buffer())
+
+    def test_configure_logging_keeps_stderr_and_adds_the_buffer(self) -> None:
+        root = logging.getLogger()
+        before, level = list(root.handlers), root.level
+        self.addCleanup(lambda: (root.handlers.__setitem__(slice(None), before), root.setLevel(level)))
+        root.handlers[:] = []
+        cli.configure_logging("INFO", 5)
+        kinds = [type(h) for h in root.handlers]
+        self.assertIn(logging.StreamHandler, kinds)
+        self.assertIn(RingBufferHandler, kinds)
+        cli.configure_logging("INFO", 5)
+        self.assertEqual(sum(1 for h in root.handlers if isinstance(h, RingBufferHandler)), 1)
+        self.assertEqual(sum(1 for h in root.handlers if type(h) is logging.StreamHandler), 1)
+
+    def test_exception_text_is_kept(self) -> None:
+        handler = RingBufferHandler(5)
+        logger = logging.getLogger("ucc.test.exc")
+        logger.addHandler(handler)
+        self.addCleanup(logger.removeHandler, handler)
+        try:
+            raise ValueError("boom")
+        except ValueError:
+            logger.exception("failed")
+        self.assertIn("ValueError: boom", handler.snapshot()[0]["message"])
+
+
+class LogsPageTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.handler = RingBufferHandler(100)
+        for name, level, msg in (
+            ("unraid_cache_cleaner.service", logging.INFO, "Run complete"),
+            ("unraid_cache_cleaner.service", logging.WARNING, "Skipping root"),
+            ("unraid_cache_cleaner.extractor", logging.ERROR, "<script>alert(1)</script>"),
+        ):
+            self.handler.handle(_record(name, level, msg))
+
+    def test_filters_through_http(self) -> None:
+        with _serve(OperationsViewer(log_buffer=self.handler, clock=lambda: NOW)) as base:
+            warn = json.loads(_fetch(base + "/api/logs?level=warning")[2])
+            svc = json.loads(_fetch(base + "/api/logs?logger=unraid_cache_cleaner.service")[2])
+            both = json.loads(_fetch(base + "/api/logs?level=WARNING&logger=unraid_cache_cleaner.service")[2])
+            bogus = json.loads(_fetch(base + "/api/logs?level=LOUD")[2])
+            status, headers, page = _fetch(base + "/logs?level=ERROR")
+        self.assertEqual([l["level"] for l in warn["lines"]], ["ERROR", "WARNING"])
+        self.assertEqual([l["message"] for l in svc["lines"]], ["Skipping root", "Run complete"])
+        self.assertEqual([l["message"] for l in both["lines"]], ["Skipping root"])
+        self.assertEqual((bogus["invalid_level"], len(bogus["lines"])), ("LOUD", 3))
+        html = page.decode("utf-8")
+        self.assertEqual(status, 200)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html)
+        self.assertNotIn("<script>alert(1)</script>", html)
+        self.assertNotIn("Run complete", html)
+        self.assertIn('<option value="ERROR" selected>', html)
+        self.assertIn("form-action 'self'", headers["Content-Security-Policy"])
+        self.assertIn("docker logs", html)
+
+    def test_disabled_buffer(self) -> None:
+        with _serve(OperationsViewer()) as base:
+            api = json.loads(_fetch(base + "/api/logs")[2])
+            status, _, body = _fetch(base + "/logs")
+        html = body.decode("utf-8")
+        self.assertEqual((api["available"], api["lines"]), (False, []))
+        self.assertEqual(status, 200)
+        self.assertIn("WEB_LOG_BUFFER_LINES=0", html)
+        self.assertNotIn("/logs", _nav_paths(html))
+        self.assertIn("/cleanup", _nav_paths(html))
+
+    def test_auth_gate(self) -> None:
+        with _serve(OperationsViewer(log_buffer=self.handler), report_auth=True) as base:
+            page = _fetch(base + "/logs")
+            api = _fetch(base + "/api/logs")
+        self.assertEqual(page[0], 403)
+        self.assertNotIn("Skipping root", page[2].decode("utf-8"))
+        self.assertEqual(api[0], 403)
+        self.assertEqual(json.loads(api[2]), {"message": "this view requires authentication"})
+
+
+if __name__ == "__main__":
+    unittest.main()

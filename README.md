@@ -63,7 +63,10 @@ PYTHONPATH=src python3 -m unraid_cache_cleaner scan
 
 ### 4. Review the run report
 
-The latest run summary is written to `/config/last-run.json` by default.
+The latest run summary is written to `/config/last-run.json` by default (atomically, so a
+reader never sees a half-written file). With the web UI on, the **Cleanup** page
+(`/cleanup`) shows the same summary plus every orphan candidate's grace and file-age
+timers, so "why isn't this deleted yet" has an answer without `docker logs`.
 
 ### 5. Turn on deletion
 
@@ -133,7 +136,8 @@ PYTHONPATH=src python3 -m unraid_cache_cleaner service
 | `WEB_ALLOWED_ORIGINS` | empty | Comma-separated allow-list of external origins (e.g. `https://media.example.com`) that may submit the reclaim form. Set this behind a TLS-terminating reverse proxy, where the server sees plain HTTP and can't trust `Host` to infer the external scheme. Empty uses the same-origin-vs-`Host` check (the LAN default). See [CSRF/origin hardening](#reclaiming-duplicates-from-the-browser-phase-2) |
 | `WEB_ALLOWED_HOSTS` | empty | Comma-separated allow-list of hostnames permitted in the request `Host` header, the [DNS-rebinding defense](#reclaiming-duplicates-from-the-browser-phase-2). IP-literal and `localhost` hosts are **always** accepted (an IP can't be rebound), so direct LAN-by-IP access needs no config; a request whose `Host` is an *unlisted hostname* is refused on every route. Set this if you reach the UI through a hostname (e.g. `tower.local`); hostnames of `WEB_ALLOWED_ORIGINS` are added automatically |
 | `WEB_ACTION_HISTORY_AUTH` | `false` | Require the reclaim credential to view the [action-history](#action-history) views `/actions` + `/api/actions` (which expose previously-deleted absolute paths + sizes). Off keeps them LAN-readable like `/` and `/api/report`. When `true`, `/api/actions` needs the `X-Action-Token` header (or the unlock cookie) and `/actions` needs the browser unlock session (earned via `WEB_ACTION_TOKEN` → preview). Needs actions enabled **and** a token set, or it fails closed — the history is denied to everyone (a startup warning flags the lockout). `/` + `/api/report` are unaffected |
-| `WEB_ACTION_REPORT_AUTH` | `false` | Require the reclaim credential to view the **report** surface `/` + `/index.html` + `/api/report` (which expose media paths + sizes). Off keeps them LAN-readable (the default). When `true`, `/api/report` needs the `X-Action-Token` header and the browser routes need the unlock session — the gated `/` 403 page carries a no-JS token form (`POST /actions/unlock`) so you can unlock even though `/` itself is now gated. **Independent** of `WEB_ACTION_HISTORY_AUTH`: set **both** to place the *entire* read surface behind the credential. Needs actions enabled **and** a token set, or it fails closed (report denied to everyone; a startup warning flags the lockout) |
+| `WEB_ACTION_REPORT_AUTH` | `false` | Require the reclaim credential to view the **report** surface `/` + `/index.html` + `/api/report` (which expose media paths + sizes), and the [operations pages](#operations-pages-cleanup-extraction-logs) `/cleanup`, `/extraction`, `/logs` and their `/api/*` twins (download paths and log lines). Off keeps them LAN-readable (the default). When `true`, `/api/report` needs the `X-Action-Token` header and the browser routes need the unlock session — the gated `/` 403 page carries a no-JS token form (`POST /actions/unlock`) so you can unlock even though `/` itself is now gated. **Independent** of `WEB_ACTION_HISTORY_AUTH`: set **both** to place the *entire* read surface behind the credential. Needs actions enabled **and** a token set, or it fails closed (report denied to everyone; a startup warning flags the lockout) |
+| `WEB_LOG_BUFFER_LINES` | `2000` | Lines of this process's log the web [Logs page](#operations-pages-cleanup-extraction-logs) keeps in memory (INFO and above; DEBUG is never kept). `0` disables the buffer and hides the page; values above `50000` are capped. Only the `web` command and `service` with `WEB_ENABLED=true` keep a buffer |
 | `WEB_ACTION_INLINE_SCRIPT` | `false` | Opt into the self-contained inline enhancement scripts (each admitted by a fresh per-response `script-src 'nonce-…'`, no external asset). Off keeps the strict no-script CSP. When `true` (and actions are on): (1) the reclaim form gains select-all + a live selected-count/size total (no `fetch`/XHR); (2) the in-flight **report-regeneration** status page live-polls `GET /api/rescan` and reflects completion without the no-JS full-page meta-refresh — this one page (and only it) also gains a scoped `connect-src 'self'` so the poll may `fetch`; a persistent poll failure (15 in a row — ~1 min when they fail fast, ~2 min for hung polls, which are aborted at a 4s deadline and counted the same; e.g. the unlock session lapsing mid-scan) navigates to the status/locked page rather than retrying forever, showing a fixed "still checking…" hint while it degrades. Both degrade gracefully: with JavaScript disabled the form still submits and the status page still meta-refreshes |
 
 > **Note:** the `PLEX_*` variables drive the [Plex Duplicate Report](#plex-duplicate-report) subcommand. They are unused by the `scan`/`service` cleanup commands — leave them empty if you only use qBittorrent cleanup. The optional `RADARR_*`/`SONARR_*` variables add [`*arr`-tracking annotations](#radarrsonarr-tracking-optional) to that report; each is inert unless both its URL and API key are set.
@@ -345,7 +349,8 @@ PLEX_DUPLICATE_REPORT_PATH=/config/plex-duplicates.json \
 Open `http://<host>:8080/`. Every page shares one shell: a sidebar (a top bar on
 narrow screens) linking the pages this server actually serves — **Duplicates** always,
 **History** when the audit store is wired, **Regeneration** when the browser rescan is
-available. Sizes render in the largest binary unit that fits (whole bytes below 1 KiB,
+available, **Cleanup** always, **Extraction** when `EXTRACT_ENABLED=true` or its ledger
+still holds rows, and **Logs** when the log buffer is on. Sizes render in the largest binary unit that fits (whole bytes below 1 KiB,
 then `KiB`/`MiB`/`GiB`/`TiB` with one decimal), so a 52,428,800-byte reclaim reads `50.0 MiB`, not `0.0 GiB`; the JSON API always
 carries raw byte counts. The report leads with at most three headline tiles
 (reclaimable first) and collapses the content-hash counters into one line. Routes:
@@ -356,6 +361,12 @@ carries raw byte counts. The report leads with at most three headline tiles
 | `/api/report` | GET | `{"available": bool, "report": <report JSON or null>}` |
 | `/actions` | GET | Read-only [action-history](#action-history) page — what the browser layer has deleted |
 | `/api/actions` | GET | `{"available": bool, "actions": [...]}` — the recent `web-reclaim:*` audit rows |
+| `/cleanup` | GET | [Cleanup page](#operations-pages-cleanup-extraction-logs): last run, orphan candidates with grace/age timers, recent cleaner actions |
+| `/api/cleanup` | GET | `{"available": bool, "report": <last-run JSON or null>, "state_available": bool, "candidates": [...], "actions": [...], ...}` |
+| `/extraction` | GET | Extraction page: each archive's status, extracted files and their protection windows |
+| `/api/extraction` | GET | `{"available": bool, "counts": {...}, "archives": [...], "outputs": [...], ...}` (the claim token is never included) |
+| `/logs` | GET | Logs page: this process's recent log lines; `?level=WARNING` and `?logger=<prefix>` filter |
+| `/api/logs` | GET | `{"available": bool, "lines": [...], ...}`, same filters |
 | `/healthz` | GET | `ok` (liveness) |
 | `/api/reclaim` | POST | Reclaim endpoint (JSON) — only when actions are enabled; `405` otherwise |
 | `/actions/preview` | POST | Browser confirmation step — previews what a reclaim would delete (only when actions are enabled) |
@@ -566,6 +577,42 @@ when actions are off or no token is set.
 > match, and every target is re-validated against a freshly-loaded report — so a replayed
 > confirm can only ever delete a copy the *current* report still marks reclaimable, never
 > the last copy. Rotating `WEB_ACTION_TOKEN` invalidates every outstanding session.
+
+#### Operations pages (cleanup, extraction, logs)
+
+Three read-only pages cover the cleaner itself. None of them deletes, extracts, or
+triggers anything, and each states the time its data was read.
+
+- **Cleanup** (`/cleanup`, `/api/cleanup`): the last run from `REPORT_PATH` (counts,
+  dry-run flag, watch roots, warnings and errors), every orphan candidate with its
+  grace timer (`ORPHAN_GRACE_SECONDS` since first seen) and file-age timer
+  (`MIN_FILE_AGE_SECONDS` since mtime), and the recent cleaner and extraction actions.
+  A file is eligible once both timers pass, exactly as the deletion query decides. A
+  candidate whose mtime is in the future is flagged **future mtime** with the earliest
+  time it could become eligible, instead of a countdown that never seems to move.
+  `available` reports the run file; `state_available` reports the database, and each
+  half renders on its own when the other is missing. In dry-run mode every cycle records
+  the files it would delete, so the action list repeats.
+- **Extraction** (`/extraction`, `/api/extraction`): every archive with its status
+  (extracted, claimed, claim expired, deferred, failed), size, a **future mtime** flag,
+  and the detail message, plus each extracted file and when its protection ends
+  (`EXTRACT_PROTECT_SECONDS` after creation). The ledger only records claims and
+  completed extractions, so deferred and failed archives come from the outcome the
+  `service` loop last recorded for them; the one-shot `extract` command records none.
+  The claim token is never shown. With `EXTRACT_ENABLED=false` the page is hidden from
+  the navigation unless the ledger still holds rows.
+- **Logs** (`/logs`, `/api/logs`): this process's recent log lines, newest first,
+  filtered by level and logger-name prefix with a plain GET form. The buffer
+  (`WEB_LOG_BUFFER_LINES`, default 2000) keeps INFO and above, never DEBUG. It holds only
+  this process's records since it started: the single-container setup (`service` with
+  `WEB_ENABLED=true`) shows everything, a standalone `web` container shows only its own
+  lines, and a restart empties it. `docker logs` remains the durable source.
+
+All three read the state database through a `mode=ro`, query-only connection that can
+never create or write it; a missing database renders an empty state, never a `500`.
+They show download paths and log lines, so `WEB_ACTION_REPORT_AUTH=true` gates them
+together with the report (JSON `403` for the `/api/*` routes, the unlock form for the
+pages).
 
 ## RAR extraction
 

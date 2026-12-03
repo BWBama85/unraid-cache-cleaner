@@ -17,8 +17,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable, List, Optional, Sequence, Tuple
 from urllib.parse import parse_qsl, urlparse
 
+from .. import logbuffer
 from ..config import Config
-from ..state import WebActionHistoryReader
+from ..state import CleanupStateReader, ExtractionLedgerReader, WebActionHistoryReader
 from ..web_actions import ReclaimService, ReclaimTarget
 from ..web_rescan import RESCAN_STARTED, ReportRescanService, RescanStatus
 from .components import _as_int
@@ -31,8 +32,12 @@ from .layout import (
     _page,
     visible_nav,
 )
+from .operations import OperationsViewer
 from .pages import actions as actions_page
+from .pages import cleanup as cleanup_page
 from .pages import duplicates as duplicates_page
+from .pages import extraction as extraction_page
+from .pages import logs as logs_page
 from .pages import rescan as rescan_page
 from .pages.duplicates import (
     render_reclaim_confirm_html,
@@ -154,6 +159,11 @@ class _Handler(BaseHTTPRequestHandler):
     @property
     def _rescan(self) -> Optional[ReportRescanService]:
         return getattr(self.server, "rescan_service", None)
+
+    @property
+    def _operations(self) -> OperationsViewer:
+        # A server built without operations still answers those routes, as unavailable.
+        return getattr(self.server, "operations", None) or _NO_OPERATIONS
 
     @property
     def _actions_enabled(self) -> bool:
@@ -295,17 +305,17 @@ class _Handler(BaseHTTPRequestHandler):
         return HTTPStatus.FORBIDDEN, "text/html; charset=utf-8", page.encode("utf-8")
 
     def _report_auth_denied(self, path: str) -> tuple:
-        """The ``403`` for a gated report request that failed auth (#85) — JSON for
-        ``/api/report``, an HTML unlock page (the no-JS token entry point) for the
-        browser routes ``/`` + ``/index.html``."""
+        """The ``403`` for a request behind the report gate that failed auth (#85) —
+        JSON for any ``/api/`` route, otherwise an HTML unlock page (the no-JS token
+        entry point) that returns to the requested page once unlocked."""
 
-        if path == "/api/report":
-            body = json.dumps(
-                {"message": "report requires authentication"}, sort_keys=True
-            ).encode("utf-8")
+        if path.startswith("/api/"):
+            what = "report" if path == "/api/report" else "this view"
+            body = json.dumps({"message": f"{what} requires authentication"}, sort_keys=True).encode("utf-8")
             return HTTPStatus.FORBIDDEN, "application/json; charset=utf-8", body
+        active = _page_path(path)
         page = render_report_locked_html(
-            can_unlock=self._can_unlock(), nav=self._nav(), active=_page_path(path)
+            can_unlock=self._can_unlock(), nav=self._nav(), active=active, next_path=active or "/"
         )
         return HTTPStatus.FORBIDDEN, "text/html; charset=utf-8", page.encode("utf-8")
 
@@ -345,6 +355,7 @@ class _Handler(BaseHTTPRequestHandler):
             # before it failed, so the 500 never inherits the status page's CSP grant.
             self._csp_nonce = None
             self._csp_connect_self = False
+            self._csp_form_self = False
             return (
                 HTTPStatus.INTERNAL_SERVER_ERROR,
                 _HTML,
@@ -405,6 +416,13 @@ class _Handler(BaseHTTPRequestHandler):
     #: the fetch relaxation never leaks onto the report page or any other route.
     _csp_connect_self: bool = False
 
+    #: Whether this response's CSP allows ``form-action 'self'`` although actions are
+    #: off: set only by the ``/logs`` page, whose filter is a same-origin GET form.
+    _csp_form_self: bool = False
+
+    #: The request's query string, for the GET routes that read one (``/logs``).
+    _query: str = ""
+
     def _begin_request(self) -> None:
         """Reset per-request response state. A ``ThreadingHTTPServer`` reuses a handler
         instance across keep-alive requests on one connection, so a stale nonce (or the
@@ -414,6 +432,8 @@ class _Handler(BaseHTTPRequestHandler):
             secrets.token_urlsafe(16) if self._inline_script_enabled else None
         )
         self._csp_connect_self = False
+        self._csp_form_self = False
+        self._query = urlparse(self.path).query
 
     def _rescan_script_nonce(self, status: RescanStatus) -> Optional[str]:
         """Wire the opt-in JS live-poll (#90) into a rescan status response.
@@ -464,6 +484,7 @@ class _Handler(BaseHTTPRequestHandler):
         # POST re-mints its own nonce (via ``_rescan_script_nonce``) when it enhances.
         self._csp_nonce = None
         self._csp_connect_self = False
+        self._csp_form_self = False
         if not self._host_gate():
             return
         service = self._reclaim
@@ -497,6 +518,7 @@ class _Handler(BaseHTTPRequestHandler):
         # connect-src relaxation in its CSP.
         self._csp_nonce = None
         self._csp_connect_self = False
+        self._csp_form_self = False
         if not self._host_gate():
             return
         # Accurate whether actions are on or off: the reclaim POST routes are
@@ -919,6 +941,7 @@ class _Handler(BaseHTTPRequestHandler):
                 self._actions_enabled,
                 script_nonce=self._csp_nonce,
                 connect_self=self._csp_connect_self,
+                form_self=self._csp_form_self,
             ),
         )
         # Never let a shared cache/proxy store a response: a gated report (#85) is served
@@ -981,14 +1004,57 @@ def _get_healthz(handler: _Handler, path: str) -> tuple:
     return HTTPStatus.OK, "text/plain; charset=utf-8", b"ok\n"
 
 
+def _json(payload: dict) -> tuple:
+    return HTTPStatus.OK, _JSON, json.dumps(payload, sort_keys=True).encode("utf-8")
+
+
+def _html(page: str) -> tuple:
+    return HTTPStatus.OK, _HTML, page.encode("utf-8")
+
+
+def _get_cleanup_html(handler: _Handler, path: str) -> tuple:
+    return _html(handler._operations.render_cleanup_html(nav=handler._nav()))
+
+
+def _get_cleanup_api(handler: _Handler, path: str) -> tuple:
+    return _json(handler._operations.cleanup_api())
+
+
+def _get_extraction_html(handler: _Handler, path: str) -> tuple:
+    return _html(handler._operations.render_extraction_html(nav=handler._nav()))
+
+
+def _get_extraction_api(handler: _Handler, path: str) -> tuple:
+    return _json(handler._operations.extraction_api())
+
+
+def _get_logs_html(handler: _Handler, path: str) -> tuple:
+    handler._csp_form_self = True
+    return _html(handler._operations.render_logs_html(handler._query, nav=handler._nav()))
+
+
+def _get_logs_api(handler: _Handler, path: str) -> tuple:
+    return _json(handler._operations.logs_api(handler._query))
+
+
 _GET_ROUTES: Tuple[Route, ...] = (
     Route((duplicates_page.PATH, "/index.html"), _get_report_html, _GATE_REPORT, duplicates_page.NAV),
     Route(("/api/report",), _get_report_api, _GATE_REPORT),
     Route((actions_page.PATH,), _get_actions_html, _GATE_HISTORY, actions_page.NAV),
     Route(("/api/actions",), _get_actions_api, _GATE_HISTORY),
     Route((rescan_page.PATH, "/api/rescan"), _get_rescan_status, nav=rescan_page.NAV),
+    # The operations pages expose download-tree paths and log lines: the same exposure
+    # class as the report, so they sit behind the same WEB_ACTION_REPORT_AUTH gate.
+    Route((cleanup_page.PATH,), _get_cleanup_html, _GATE_REPORT, cleanup_page.NAV),
+    Route((cleanup_page.API_PATH,), _get_cleanup_api, _GATE_REPORT),
+    Route((extraction_page.PATH,), _get_extraction_html, _GATE_REPORT, extraction_page.NAV),
+    Route((extraction_page.API_PATH,), _get_extraction_api, _GATE_REPORT),
+    Route((logs_page.PATH,), _get_logs_html, _GATE_REPORT, logs_page.NAV),
+    Route((logs_page.API_PATH,), _get_logs_api, _GATE_REPORT),
     Route(("/healthz",), _get_healthz),
 )
+
+_NO_OPERATIONS = OperationsViewer()
 
 #: The sidebar, in route-table order: a page appears by giving its route a ``nav``.
 NAV_ENTRIES: Tuple[NavEntry, ...] = tuple(route.nav for route in _GET_ROUTES if route.nav is not None)
@@ -1026,10 +1092,14 @@ class DuplicateReportServer:
         history_auth: bool = False,
         report_auth: bool = False,
         inline_script: bool = False,
+        operations: Optional[OperationsViewer] = None,
     ) -> None:
         self._httpd = ThreadingHTTPServer((bind_address, port), _Handler)
         self._httpd.daemon_threads = True
         self._httpd.viewer = viewer  # type: ignore[attr-defined]
+        # The cleanup/extraction/logs pages (#116-#118); ``None`` hides them from the nav
+        # and their routes render as unavailable.
+        self._httpd.operations = operations  # type: ignore[attr-defined]
         # ``None`` (or a service whose actions are disabled) keeps the server a
         # read-only viewer — every POST is 405.
         self._httpd.reclaim_service = reclaim_service  # type: ignore[attr-defined]
@@ -1101,6 +1171,24 @@ def _default_action_history(config: Config) -> ActionHistoryProvider:
     return WebActionHistoryReader(config.state_db_path, limit=_ACTION_HISTORY_LIMIT)
 
 
+def _default_operations(config: Config) -> OperationsViewer:
+    """The cleanup/extraction/logs sources for ``config``: the cleaner's run report, the
+    state DB opened read-only (never created), and the process's log buffer, if any."""
+
+    ledger = ExtractionLedgerReader(config.state_db_path)
+    return OperationsViewer(
+        report=file_report_provider(config.report_path, label="cleanup run report"),
+        cleanup_state=CleanupStateReader(config.state_db_path, limit=_ACTION_HISTORY_LIMIT),
+        extraction_ledger=ledger,
+        extraction_has_rows=ledger.has_ledger_rows,
+        log_buffer=logbuffer.active_buffer(),
+        orphan_grace_seconds=config.orphan_grace_seconds,
+        min_file_age_seconds=config.min_file_age_seconds,
+        extract_enabled=config.extract_enabled,
+        extract_protect_seconds=config.extract_protect_seconds,
+    )
+
+
 def build_server(
     config: Config,
     *,
@@ -1108,6 +1196,7 @@ def build_server(
     reclaim_service: Optional[ReclaimService] = None,
     rescan_service: Optional[ReportRescanService] = None,
     action_history: Optional[ActionHistoryProvider] = None,
+    operations: Optional[OperationsViewer] = None,
 ) -> DuplicateReportServer:
     """Construct a viewer server from ``config`` (tests inject a fake provider).
 
@@ -1126,6 +1215,8 @@ def build_server(
         provider = file_report_provider(config.plex_duplicate_report_path)
     if action_history is None:
         action_history = _default_action_history(config)
+    if operations is None:
+        operations = _default_operations(config)
     actions_enabled = reclaim_service is not None and reclaim_service.enabled
     rescan_enabled = rescan_service is not None
     viewer = DuplicateReportViewer(
@@ -1163,9 +1254,9 @@ def build_server(
     # 403 unlock form can never mint a session, so surface it loudly.
     if config.web_action_report_auth and not (actions_enabled and config.web_action_token):
         LOGGER.warning(
-            "WEB_ACTION_REPORT_AUTH is set but %s; the report views (/ and /api/report) "
-            "will be denied to every request — including the unlock form — until both are "
-            "in place",
+            "WEB_ACTION_REPORT_AUTH is set but %s; the report, cleanup, extraction and logs "
+            "views will be denied to every request — including the unlock form — until both "
+            "are in place",
             "web actions are disabled (set WEB_ENABLE_ACTIONS=true)"
             if not actions_enabled
             else "WEB_ACTION_TOKEN is not set",
@@ -1182,4 +1273,5 @@ def build_server(
         history_auth=config.web_action_history_auth,
         report_auth=config.web_action_report_auth,
         inline_script=config.web_action_inline_script,
+        operations=operations,
     )

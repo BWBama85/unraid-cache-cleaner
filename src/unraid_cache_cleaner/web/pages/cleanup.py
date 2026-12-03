@@ -1,0 +1,176 @@
+"""Cleanup page (#116): the cleaner's last run, its orphan candidates and their grace
+timers, and its recent actions."""
+
+from __future__ import annotations
+
+from typing import List, Optional
+
+from ..components import _esc, _fmt_bytes, _path_html, _render_messages, _stat_line, _tiles, _utc_stamp
+from ..layout import NavEntry, NavItems, _page, ops_footer
+
+PATH = "/cleanup"
+API_PATH = "/api/cleanup"
+NAV = NavEntry("Cleanup", PATH, lambda state: getattr(state.services, "operations", None) is not None)
+
+
+def _duration(seconds: object) -> str:
+    try:
+        total = int(round(float(seconds)))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return "?"
+    days, rest = divmod(max(total, 0), 86400)
+    hours, rest = divmod(rest, 3600)
+    minutes, secs = divmod(rest, 60)
+    if days:
+        return f"{days}d {hours}h"
+    if hours:
+        return f"{hours}h {minutes}m"
+    if minutes:
+        return f"{minutes}m {secs}s"
+    return f"{secs}s"
+
+
+def _stamp(value: object) -> str:
+    return _utc_stamp(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else "—"
+
+
+def _status_tag(text: object, css: str) -> str:
+    return f'<span class="tag {css}">{_esc(text)}</span>'
+
+
+def _run_summary(report: dict) -> str:
+    started, finished = report.get("started_at"), report.get("finished_at")
+    took = (
+        _duration(finished - started)
+        if isinstance(started, (int, float)) and isinstance(finished, (int, float))
+        else "?"
+    )
+    mode = "dry run (nothing deleted)" if report.get("dry_run") else "live (deletes eligible files)"
+    roots = report.get("watch_roots") or []
+    parts = [
+        f'<p class="sub">Last run finished {_esc(_stamp(finished))} after {_esc(took)} &middot; '
+        f"{_esc(mode)}</p>",
+        _tiles(
+            (
+                ("Eligible", report.get("eligible_count", 0), "primary"),
+                ("Orphan candidates", report.get("orphan_candidate_count", 0), ""),
+                ("Actions", len(report.get("actions") or []), ""),
+            )
+        ),
+        _stat_line(
+            (
+                ("torrents", report.get("torrent_count", 0)),
+                ("tracked files", report.get("tracked_file_count", 0)),
+                ("protected dirs", report.get("protected_dir_count", 0)),
+                ("scanned files", report.get("scanned_file_count", 0)),
+            ),
+            lead="Last run",
+        ),
+    ]
+    if roots:
+        parts.append(
+            '<p class="statline"><span class="label">Watch roots</span> '
+            + " ".join(_path_html(root) for root in roots)
+            + "</p>"
+        )
+    parts.append(_render_messages(report.get("errors"), "err"))
+    parts.append(_render_messages(report.get("warnings"), "warn"))
+    return "".join(parts)
+
+
+def _candidate_row(row: dict) -> str:
+    if row.get("future_mtime"):
+        status = _status_tag("future mtime", "bad")
+        age = f'{_status_tag("future mtime", "bad")} eligible {_esc(_stamp(row.get("eligible_at")))} at the earliest'
+    else:
+        status = _status_tag("eligible", "keep") if row.get("eligible") else _status_tag("waiting", "unknown")
+        left = row.get("age_remaining_seconds") or 0
+        age = "reached" if not left else f"{_esc(_duration(left))} left"
+    grace_left = row.get("grace_remaining_seconds") or 0
+    grace = "passed" if not grace_left else f"{_esc(_duration(grace_left))} left"
+    return (
+        "<tr>"
+        f'<td>{_path_html(row.get("path", "?"))}</td>'
+        f'<td class="num">{_esc(_fmt_bytes(row.get("size", 0)))}</td>'
+        f'<td class="num">{_esc(_stamp(row.get("first_seen")))}</td>'
+        f"<td>{grace}</td>"
+        f"<td>{age}</td>"
+        f"<td>{status}</td>"
+        "</tr>"
+    )
+
+
+def _candidates(payload: dict) -> str:
+    if not payload.get("state_available"):
+        return (
+            '<div class="empty">The state database is not available yet. The cleaner creates it '
+            "on its first cycle.</div>"
+        )
+    rows = payload.get("candidates") or []
+    if not rows:
+        return '<div class="empty">No orphan candidates. Nothing is waiting to be deleted.</div>'
+    count = payload.get("candidate_count", len(rows))
+    shown = f"{len(rows)} of {count}" if count > len(rows) else str(count)
+    head = (
+        f'<p class="sub">{_esc(shown)} candidate(s), oldest first. A file is deleted once it has '
+        f"been an orphan for {_esc(_duration(payload.get('orphan_grace_seconds')))} "
+        f"(<code>ORPHAN_GRACE_SECONDS</code>) and is at least "
+        f"{_esc(_duration(payload.get('min_file_age_seconds')))} old "
+        "(<code>MIN_FILE_AGE_SECONDS</code>). A future mtime keeps a file young until that "
+        "time passes.</p>"
+    )
+    return head + (
+        "<table><thead><tr><th>Path</th><th>Size</th><th>First seen (UTC)</th><th>Grace</th>"
+        "<th>File age</th><th>Status</th></tr></thead>"
+        f"<tbody>{''.join(_candidate_row(row) for row in rows)}</tbody></table>"
+    )
+
+
+def _action_row(row: dict) -> str:
+    status = str(row.get("status") or "?")
+    css = {"deleted": "keep", "extracted": "keep", "failed": "bad"}.get(status, "unknown")
+    return (
+        "<tr>"
+        f'<td class="num">{_esc(_stamp(row.get("occurred_at")))}</td>'
+        f'<td>{_esc(row.get("action", "?"))}</td>'
+        f"<td>{_status_tag(status, css)}</td>"
+        f'<td class="num">{_esc(_fmt_bytes(row.get("size", 0)))}</td>'
+        f'<td>{_path_html(row.get("path", "?"))}</td>'
+        f'<td>{_esc(row.get("message", ""))}</td>'
+        "</tr>"
+    )
+
+
+def _actions(payload: dict) -> str:
+    if not payload.get("state_available"):
+        return ""
+    rows = payload.get("actions") or []
+    if not rows:
+        return '<div class="empty">No cleanup or extraction actions have been recorded yet.</div>'
+    return (
+        f'<p class="sub">{len(rows)} most recent, newest first. In dry-run mode every cycle '
+        "records the files it would delete.</p>"
+        "<table><thead><tr><th>Time (UTC)</th><th>Action</th><th>Status</th><th>Size</th>"
+        "<th>Path</th><th>Detail</th></tr></thead>"
+        f"<tbody>{''.join(_action_row(row) for row in rows)}</tbody></table>"
+    )
+
+
+def render_cleanup_html(payload: Optional[dict], *, nav: Optional[NavItems] = None) -> str:
+    """Render the cleanup page (pure). ``None`` renders the no-run empty state."""
+
+    payload = payload or {}
+    body: List[str] = ["<h1>Cleanup</h1>"]
+    report = payload.get("report")
+    if isinstance(report, dict):
+        body.append(_run_summary(report))
+    else:
+        body.append(
+            '<div class="empty">No cleanup run recorded yet — the service writes one after its '
+            "first cycle.</div>"
+        )
+    body.append("<h2>Orphan candidates</h2>")
+    body.append(_candidates(payload))
+    body.append("<h2>Recent actions</h2>")
+    body.append(_actions(payload) or '<div class="empty">No action history is available yet.</div>')
+    return _page("Cleanup", "".join(body), footer_note=ops_footer(payload.get("now")), nav=nav, active=PATH)

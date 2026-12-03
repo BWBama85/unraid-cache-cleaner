@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from typing import List, Optional, Tuple
 
+from . import logbuffer
 from .arr import ArrClientError, RadarrClient, SonarrClient
 from .config import Config
 from .extractor import Extractor, ExtractorError, summarize
@@ -94,13 +95,14 @@ def _safe_print(text: str) -> None:
         print(text.encode(encoding, "replace").decode(encoding))
 
 
-def configure_logging(level: str) -> None:
-    """Initialize process logging."""
+def configure_logging(level: str, buffer_lines: int = 0) -> None:
+    """Initialize process logging: stderr, plus the in-memory buffer behind the web
+    ``/logs`` page (#118) when ``buffer_lines > 0``. The stderr handler is set up first,
+    because ``basicConfig`` does nothing once the root logger has any handler."""
 
-    logging.basicConfig(
-        level=getattr(logging, level.upper(), logging.INFO),
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
+    numeric = getattr(logging, level.upper(), logging.INFO)
+    logging.basicConfig(level=numeric, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logbuffer.install(buffer_lines, numeric)
 
 
 def run_cleaner(config: Config, command: str) -> int:
@@ -465,7 +467,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     command = args.command or "service"
 
     config = Config.from_env()
-    configure_logging(config.log_level)
+    serves_web = command == "web" or (command == "service" and config.web_enabled)
+    configure_logging(config.log_level, config.web_log_buffer_lines if serves_web else 0)
     logger = logging.getLogger(__name__)
 
     try:

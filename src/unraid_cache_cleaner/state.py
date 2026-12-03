@@ -8,7 +8,7 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Callable, Optional, Sequence, TypeVar
 
 from .models import (
     CLAIM_BUSY,
@@ -21,6 +21,8 @@ from .models import (
 )
 
 LOGGER = logging.getLogger(__name__)
+
+T = TypeVar("T")
 
 # SQLite's default busy timeout is 5s. A slow complete_extraction (an
 # executemany over many extraction_outputs rows on a contended disk) can hold the
@@ -76,75 +78,181 @@ _HASH_CACHE_BUSY_TIMEOUT_SECONDS = 5.0
 _HASH_CACHE_MAX_ROWS = 500_000
 
 
-class WebActionHistoryReader:
-    """A long-lived, read-only reader for the web-reclaim audit rows (#62).
+#: Row caps for the read-only web pages (#116, #117): a page load never pulls an
+#: unbounded table into memory.
+_WEB_ROW_MAX = 1000
 
-    Backs the ``/actions`` + ``/api/actions`` history endpoints. Design points, each
-    answering a way the naive per-request read went wrong:
+#: How many recent ``extract`` action rows the extraction page scans to find each
+#: archive's latest recorded outcome. The service records one row per archive per
+#: cycle, so this covers every live archive many cycles back.
+_EXTRACT_OUTCOME_SCAN = 5000
 
-    * **One long-lived connection, reused** (opened lazily on first use, guarded by a
-      lock). A *per-request* connection on a WAL DB is a write on GET — opening it
-      creates the ``-wal``/``-shm`` sidecars and closing the last one checkpoints the
-      WAL back into the main file. A single reused connection makes a page load a pure
-      ``SELECT``: it never opens/closes per request, so it never checkpoints. The lock
-      serializes concurrent request threads (SQLite forbids concurrent use of one
-      connection).
-    * **``PRAGMA query_only``** hard-refuses any write on the connection, so the reader
-      can never mutate the audit table even by mistake.
-    * **Never creates the DB**: the connection is opened only once the file exists, so
-      a page load on a fresh install returns ``None`` (unavailable) rather than
-      creating ``state.sqlite3``.
-    * A legacy store with no ``actions`` table, or a corrupt/non-SQLite file, returns
-      ``None`` (unavailable) — never a propagated exception or a page 500.
 
-    Only ``web-reclaim:*`` rows are returned (not the cleaner's/extractor's own
-    ``actions`` rows), ordered ``occurred_at DESC, id DESC`` and capped. The
-    ``ix_actions_occurred_at`` index (created by :meth:`StateStore._initialize`) lets
-    that query walk newest-first and stop at the ``LIMIT`` instead of scanning and
-    sorting the whole shared table.
+class _ReadOnlyStore:
+    """A long-lived, read-only connection to the state DB for web request threads.
+
+    * **One long-lived connection, reused** (opened lazily, guarded by a lock). A
+      per-request connection on a WAL DB is a write on GET: closing the last one
+      checkpoints the WAL. A reused connection makes a page load a pure ``SELECT``.
+      The lock serializes request threads (SQLite forbids concurrent use).
+    * **Opened ``mode=ro``, then ``PRAGMA query_only``**: the open itself can never
+      create a missing DB (no exists-then-open race), and no statement can write.
+    * A missing, legacy (table absent) or corrupt store reads as ``None``
+      (unavailable), never a propagated exception or a page 500.
     """
 
-    def __init__(self, db_path: Path, *, limit: int = 200) -> None:
+    def __init__(self, db_path: Path) -> None:
         self._db_path = db_path
-        self._limit = max(0, min(int(limit), _ACTION_HISTORY_MAX))
         self._lock = threading.Lock()
         self._conn: Optional[sqlite3.Connection] = None
 
-    def __call__(self) -> Optional[list[dict]]:
-        if self._limit == 0:
-            return None
+    def _read(self, query: "Callable[[sqlite3.Connection], T]") -> "Optional[T]":
+        """Run ``query`` inside one read transaction (a single WAL snapshot, so related
+        tables are mutually consistent), or return ``None`` when the store is unusable."""
+
         with self._lock:
             conn = self._ensure_conn()
             if conn is None:
                 return None
             try:
-                rows = conn.execute(
-                    "SELECT path, action, status, size, message, occurred_at "
-                    "FROM actions WHERE action LIKE ? "
-                    "ORDER BY occurred_at DESC, id DESC LIMIT ?",
-                    (_WEB_RECLAIM_LIKE, self._limit),
-                ).fetchall()
+                conn.execute("BEGIN")
+                try:
+                    return query(conn)
+                finally:
+                    conn.execute("ROLLBACK")
             except sqlite3.DatabaseError:
-                # Legacy store (no ``actions`` table → OperationalError) or a corrupt
-                # file (DatabaseError, the parent class): unavailable, not empty.
                 return None
-            return [dict(row) for row in rows]
 
     def _ensure_conn(self) -> Optional[sqlite3.Connection]:
         if self._conn is not None:
             return self._conn
-        if not self._db_path.exists():
-            return None  # never create the DB from a page load
         try:
+            uri = self._db_path.absolute().as_uri() + "?mode=ro"
             conn = sqlite3.connect(
-                self._db_path, check_same_thread=False, timeout=_BUSY_TIMEOUT_SECONDS
+                uri, uri=True, check_same_thread=False, timeout=_BUSY_TIMEOUT_SECONDS,
+                isolation_level=None,
             )
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA query_only=ON")
-        except sqlite3.DatabaseError:
+        except (sqlite3.DatabaseError, ValueError):
             return None
         self._conn = conn
         return conn
+
+
+class WebActionHistoryReader(_ReadOnlyStore):
+    """The web-reclaim audit rows for ``/actions`` + ``/api/actions`` (#62).
+
+    Only ``web-reclaim:*`` rows (not the cleaner's/extractor's own), ordered
+    ``occurred_at DESC, id DESC`` and capped; ``ix_actions_occurred_at`` lets the query
+    walk newest-first and stop at the ``LIMIT``.
+    """
+
+    def __init__(self, db_path: Path, *, limit: int = 200) -> None:
+        super().__init__(db_path)
+        self._limit = max(0, min(int(limit), _ACTION_HISTORY_MAX))
+
+    def __call__(self) -> Optional[list[dict]]:
+        if self._limit == 0:
+            return None
+        return self._read(
+            lambda conn: [
+                dict(row)
+                for row in conn.execute(
+                    "SELECT path, action, status, size, message, occurred_at "
+                    "FROM actions WHERE action LIKE ? "
+                    "ORDER BY occurred_at DESC, id DESC LIMIT ?",
+                    (_WEB_RECLAIM_LIKE, self._limit),
+                )
+            ]
+        )
+
+
+class CleanupStateReader(_ReadOnlyStore):
+    """The cleanup page's view of the store (#116): the live orphan candidates and the
+    recent cleaner/extractor actions, read in one snapshot.
+
+    Returns ``{"candidates", "candidate_count", "actions"}`` or ``None``. Actions
+    exclude the web layer's ``web-reclaim:*`` rows and the per-cycle
+    ``extract``/``skipped_present`` repeats, which say nothing new.
+    """
+
+    def __init__(self, db_path: Path, *, limit: int = 200) -> None:
+        super().__init__(db_path)
+        self._limit = max(1, min(int(limit), _WEB_ROW_MAX))
+
+    def __call__(self) -> Optional[dict]:
+        return self._read(self._query)
+
+    def _query(self, conn: sqlite3.Connection) -> dict:
+        count = conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
+        candidates = conn.execute(
+            "SELECT path, size, mtime, first_seen, last_seen FROM candidates "
+            "ORDER BY first_seen ASC, path ASC LIMIT ?",
+            (_WEB_ROW_MAX,),
+        ).fetchall()
+        actions = conn.execute(
+            "SELECT path, action, status, size, message, occurred_at FROM actions "
+            "WHERE action NOT LIKE ? AND NOT (action = 'extract' AND status = 'skipped_present') "
+            "ORDER BY occurred_at DESC, id DESC LIMIT ?",
+            (_WEB_RECLAIM_LIKE, self._limit),
+        ).fetchall()
+        return {
+            "candidates": [dict(row) for row in candidates],
+            "candidate_count": int(count),
+            "actions": [dict(row) for row in actions],
+        }
+
+
+class ExtractionLedgerReader(_ReadOnlyStore):
+    """The extraction page's view of the store (#117), read in one snapshot.
+
+    The ledger (``extractions``) only ever holds ``claimed`` or ``extracted`` rows: a
+    deferral never claims and a failure releases its claim. So each archive's latest
+    *recorded service outcome* (the ``extract`` rows the service writes per cycle) is
+    returned beside it; the one-shot ``extract`` command records none. The claim
+    ``token`` is never selected.
+    """
+
+    def __call__(self) -> Optional[dict]:
+        return self._read(self._query)
+
+    def has_ledger_rows(self) -> bool:
+        """Whether the ledger holds any archive or output row (the nav predicate when
+        extraction is disabled). Unreadable reads as ``False``."""
+
+        found = self._read(
+            lambda conn: conn.execute(
+                "SELECT EXISTS(SELECT 1 FROM extractions) OR EXISTS(SELECT 1 FROM extraction_outputs)"
+            ).fetchone()[0]
+        )
+        return bool(found)
+
+    @staticmethod
+    def _query(conn: sqlite3.Connection) -> dict:
+        archives = conn.execute(
+            "SELECT archive_path, status, claimed_at, extracted_at, size, mtime FROM extractions "
+            "ORDER BY COALESCE(extracted_at, claimed_at) DESC, archive_path ASC LIMIT ?",
+            (_WEB_ROW_MAX,),
+        ).fetchall()
+        outputs = conn.execute(
+            "SELECT output_path, archive_path, created_at FROM extraction_outputs "
+            "ORDER BY created_at DESC, output_path ASC LIMIT ?",
+            (_WEB_ROW_MAX,),
+        ).fetchall()
+        outcomes: dict[str, dict] = {}
+        for row in conn.execute(
+            "SELECT path, status, message, occurred_at FROM actions WHERE action = 'extract' "
+            "ORDER BY occurred_at DESC, id DESC LIMIT ?",
+            (_EXTRACT_OUTCOME_SCAN,),
+        ):
+            if row["path"] not in outcomes and len(outcomes) < _WEB_ROW_MAX:
+                outcomes[row["path"]] = dict(row)
+        return {
+            "archives": [dict(row) for row in archives],
+            "outputs": [dict(row) for row in outputs],
+            "outcomes": list(outcomes.values()),
+        }
 
 
 class HashCache:

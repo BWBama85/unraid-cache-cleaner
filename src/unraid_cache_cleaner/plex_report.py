@@ -19,16 +19,13 @@ from __future__ import annotations
 
 import json
 import logging
-import os
-import stat
-import tempfile
 import time
-from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import arr, dedupe, hasher
 from .arr import ArrClientError, RadarrClient, SonarrClient
 from .config import Config
+from .fileio import atomic_write_text
 from .models import DuplicateGroup, DuplicateReport, MediaCopy, PlexSection
 from .plex import PlexClient, build_duplicate_group
 
@@ -462,45 +459,12 @@ class PlexDuplicateReporter:
         return count
 
     def write_report(self, report: DuplicateReport) -> None:
-        """Write the duplicate report as stable, ``sort_keys`` JSON.
-
-        Written atomically (unique temp file in the same directory + ``os.replace``)
-        so a concurrent reader — notably the read-only web viewer (#34) polling
-        this file while a scan rewrites it — never observes a truncated or
-        half-written report. ``mkstemp`` gives each writer a unique scratch name,
-        so two writers over one ``/config`` volume (even separate containers, each
-        PID 1) can never share a temp path or unlink each other's; ``os.replace``
-        is atomic within a filesystem, and the temp stays colocated with the
-        target to remain on it.
-        """
+        """Write the duplicate report as stable, ``sort_keys`` JSON, atomically
+        (:func:`~unraid_cache_cleaner.fileio.atomic_write_text`), so the web viewer
+        polling this file never observes a half-written report."""
 
         payload = self.build_payload(report)
-        target = self.config.plex_duplicate_report_path
-        data = json.dumps(payload, indent=2, sort_keys=True)
-        fd, tmp_name = tempfile.mkstemp(
-            dir=str(target.parent), prefix=f"{target.name}.", suffix=".tmp"
-        )
-        tmp = Path(tmp_name)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(data)
-            # mkstemp creates the temp 0600 (owner-only); publishing that would
-            # make the report unreadable to a separate web-container/host reader.
-            # Preserve the existing report's mode, or fall back to a readable
-            # default for the first write.
-            try:
-                mode = stat.S_IMODE(target.stat().st_mode)
-            except FileNotFoundError:
-                mode = 0o644
-            os.chmod(tmp, mode)
-            os.replace(tmp, target)
-        finally:
-            # After a successful replace the temp is already consumed; this only
-            # cleans up our own unique scratch on the write/replace failure path.
-            try:
-                tmp.unlink()
-            except FileNotFoundError:
-                pass
+        atomic_write_text(self.config.plex_duplicate_report_path, json.dumps(payload, indent=2, sort_keys=True))
 
     def log_report(self, report: DuplicateReport) -> None:
         """Emit one compact summary line mirroring ``service.log_report``.

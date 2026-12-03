@@ -18,6 +18,7 @@ def _csp(
     *,
     script_nonce: Optional[str] = None,
     connect_self: bool = False,
+    form_self: bool = False,
 ) -> str:
     """The Content-Security-Policy. Nothing loads by default; the only relaxations
     are the page's own inline ``<style>`` and — only when the action form is
@@ -35,9 +36,12 @@ def _csp(
     ``connect_self`` (#90) adds ``connect-src 'self'`` — the *only* response that
     sets it is the in-flight rescan status page, whose opt-in live-poll script
     ``fetch``\\es same-origin ``/api/rescan``. Every other response leaves it off, so
-    ``default-src 'none'`` still blocks all fetch/XHR/WebSocket by default."""
+    ``default-src 'none'`` still blocks all fetch/XHR/WebSocket by default.
 
-    form_action = "'self'" if actions_enabled else "'none'"
+    ``form_self`` grants ``form-action 'self'`` to one response whose page carries a
+    same-origin GET form (the ``/logs`` filter) when actions are off."""
+
+    form_action = "'self'" if actions_enabled or form_self else "'none'"
     policy = (
         "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; "
         f"form-action {form_action}"

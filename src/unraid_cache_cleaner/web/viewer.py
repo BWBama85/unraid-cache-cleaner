@@ -24,7 +24,7 @@ ReportProvider = Callable[[], Optional[dict]]
 ActionHistoryProvider = Callable[[], Optional[List[dict]]]
 
 
-def file_report_provider(path: Path) -> ReportProvider:
+def file_report_provider(path: Path, *, label: str = "Plex duplicate report") -> ReportProvider:
     """A provider that reads and parses the on-disk report at ``path``.
 
     Returns ``None`` — an empty-state signal, never an exception — when the file
@@ -55,14 +55,14 @@ def file_report_provider(path: Path) -> ReportProvider:
         if entry is not None and entry[0] == key:
             return entry[1]
 
-        value = _read_report(path)
+        value = _read_report(path, label)
         cache["entry"] = (key, value)
         return value
 
     return provide
 
 
-def _read_report(path: Path) -> Optional[dict]:
+def _read_report(path: Path, label: str) -> Optional[dict]:
     try:
         text = path.read_text(encoding="utf-8")
     except (FileNotFoundError, IsADirectoryError, PermissionError, OSError):
@@ -70,14 +70,10 @@ def _read_report(path: Path) -> Optional[dict]:
     try:
         data = json.loads(text)
     except (json.JSONDecodeError, ValueError, UnicodeDecodeError):
-        LOGGER.warning(
-            "Plex duplicate report at %s is not valid JSON; showing empty state", path
-        )
+        LOGGER.warning("%s at %s is not valid JSON; showing empty state", label, path)
         return None
     if not isinstance(data, dict):
-        LOGGER.warning(
-            "Plex duplicate report at %s is not a JSON object; showing empty state", path
-        )
+        LOGGER.warning("%s at %s is not a JSON object; showing empty state", label, path)
         return None
     return data
 
