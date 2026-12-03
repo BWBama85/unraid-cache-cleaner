@@ -315,15 +315,19 @@ class GuardDecisionTests(unittest.TestCase):
     def test_a_url_scheme_is_not_a_remote_command(self) -> None:
         with tempfile.TemporaryDirectory() as trusted:
             script = Path(trusted, "slug.sh")
-            script.write_text('case "$u" in\n  ssh://git@*/*/*) s="${u#ssh://git@}" ;;\nesac\n'
+            script.write_text('case "$u" in\n  ssh://git@*/*/*) s="${u#ssh://git@}" ;;\n'
+                              '  https://*|ssh://*|git+ssh://*) t="${u%ssh://*}" ;;\nesac\n'
                               'rm -f "$tmp"\nmv "$a" "$b"\nprintf x > "$out"\n')
             env = {"NO_DELETE_GUARD_TRUSTED_ROOTS": trusted}
             self.assertEqual(decide('bash "%s"' % script, env=env), "allow")
-        for command in ("git remote set-url origin ssh://git@github.com/o/r.git; rm -f /tmp/x",
-                        "echo git+ssh://host/r > /tmp/u.txt"):
-            with self.subTest(command=command):
-                self.assertEqual(decide(command), "allow")
         for command in (
+            "git remote set-url origin ssh://git@github.com/o/r.git; rm -f /tmp/x",
+            "echo git+ssh://host/r > /tmp/u.txt",
+            "docker -H ssh://%s rmi linuxserver/ffmpeg" % HOST,
+            "DOCKER_HOST=ssh://%s docker image prune -af" % HOST,
+            "docker -H ssh://%s exec plex mv /data/a.mkv /data/b.mkv" % HOST,
+            "git push --receive-pack='mv /mnt/user/a.mkv /mnt/user/b.mkv; git-receive-pack' ssh://%s/r main" % HOST,
+            "x=$(git ls-remote --upload-pack='truncate -s0 /mnt/user/x; git-upload-pack' ssh://%s/r)" % HOST,
             "ssh ssh://%s 'rm -rf /mnt/user/x'" % HOST,
             "sftp://x; ssh %s 'rm -f /mnt/x'" % HOST,
             "lftp sftp://%s <<'EOF'\nrm /mnt/user/data/x.mkv\nbye\nEOF" % HOST,

@@ -1,7 +1,8 @@
 """Web GUI for the Plex duplicate report and its action layer (#34, #115).
 
 The project's only inbound listener. GETs never regenerate the report or reach Plex;
-the GETs that touch SQLite (action history, cleanup, extraction) use bounded reads on a
+the GETs that touch SQLite (action history, cleanup, extraction, and the extraction nav
+check while extraction is off) use bounded reads on a
 ``mode=ro``, query-only connection that can never create or write the DB. The
 reclaim/rescan POSTs exist only when ``WEB_ENABLE_ACTIONS=true`` and delegate every
 safety decision to :mod:`~unraid_cache_cleaner.web_actions`. Every response carries a

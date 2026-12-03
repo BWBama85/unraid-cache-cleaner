@@ -608,8 +608,10 @@ triggers anything, and each states the time its data was read.
   `WEB_ENABLED=true`) shows everything, a standalone `web` container shows only its own
   lines, and a restart empties it. `docker logs` remains the durable source.
 
-All three read the state database through a `mode=ro`, query-only connection that can
-never create or write it; a missing database renders an empty state, never a `500`.
+Cleanup and Extraction read the state database through a `mode=ro`, query-only
+connection that never creates the database or writes a row (SQLite may still create its
+`-wal`/`-shm` sidecars next to it); a missing database renders an empty state, never a
+`500`.
 They show download paths and log lines, so `WEB_ACTION_REPORT_AUTH=true` gates them
 together with the report (JSON `403` for the `/api/*` routes, the unlock form for the
 pages).

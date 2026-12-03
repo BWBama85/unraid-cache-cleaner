@@ -129,7 +129,8 @@ action-history view (`/actions` + `/api/actions`). The GET path is rigorously
 read-only: it constructs **no** Plex/`*arr`/qBittorrent client and never
 regenerates the report — a page load only reads a file the `plex-duplicates`
 subcommand (or a cron) already wrote, so it can never fan out to Plex. The GETs that
-touch SQLite (the history view, `/cleanup`, `/extraction`) use bounded SELECTs over
+touch SQLite (the history view, `/cleanup`, `/extraction`, and the Extraction nav check
+on every page when `EXTRACT_ENABLED=false`) use bounded SELECTs over
 long-lived connections opened `mode=ro` with `PRAGMA query_only` (opened once, reused,
 never creating or migrating the DB, each read one transaction so related tables come
 from one WAL snapshot), so a page load is a pure SELECT that never checkpoints
