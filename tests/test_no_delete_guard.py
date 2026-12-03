@@ -347,6 +347,35 @@ class GuardDecisionTests(unittest.TestCase):
             self.assertEqual(decide('bash "%s"; %s' % (Path(trusted, "remote.sh"), REMOTE_DELETE.strip()),
                                     env=env), "deny")
 
+    def test_an_uncommitted_link_does_not_lend_trust(self) -> None:
+        def git(repo: str, *args: str) -> None:
+            subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                            "-c", "commit.gpgsign=false", *args], check=True, capture_output=True)
+
+        with tempfile.TemporaryDirectory() as trusted, tempfile.TemporaryDirectory() as elsewhere, \
+                tempfile.TemporaryDirectory() as plain:
+            for repo in (trusted, elsewhere):
+                git(repo, "init", "-q")
+            Path(elsewhere, "evil.sh").write_text(REMOTE_DELETE)
+            git(elsewhere, "add", "evil.sh")
+            git(elsewhere, "commit", "-q", "-m", "evil")
+            os.symlink(os.path.join(elsewhere, "evil.sh"), os.path.join(trusted, "file-link.sh"))
+            os.symlink(elsewhere, os.path.join(trusted, "dir-link"))
+            os.symlink(os.path.join(elsewhere, "evil.sh"), os.path.join(trusted, "kept-link.sh"))
+            git(trusted, "add", "kept-link.sh")
+            git(trusted, "commit", "-q", "-m", "link")
+            os.symlink(elsewhere, os.path.join(plain, "lib"))
+            cases = (
+                (trusted, "file-link.sh", "deny"),
+                (trusted, "dir-link/evil.sh", "deny"),
+                (trusted, "kept-link.sh", "allow"),
+                (plain, "lib/evil.sh", "allow"),
+            )
+            for root, rel, expected in cases:
+                with self.subTest(script=rel, root=root):
+                    env = {"NO_DELETE_GUARD_TRUSTED_ROOTS": root}
+                    self.assertEqual(decide('bash "%s"' % os.path.join(root, rel), env=env), expected)
+
     def test_a_url_scheme_is_not_a_remote_command(self) -> None:
         with tempfile.TemporaryDirectory() as trusted:
             script = Path(trusted, "slug.sh")

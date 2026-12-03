@@ -28,7 +28,8 @@ Fails closed. Refuses when
     command (tee, cp, mv, sed -i, chmod, git checkout, ...) or Python file APIs.
 Scripts under the trusted roots (~/.claude/scripts and <project>/.claude/scripts, or
 NO_DELETE_GUARD_TRUSTED_ROOTS in the hook's environment) run unchecked when git shows their real
-path tracked, flagged neither assume-unchanged nor skip-worktree, and identical to HEAD; any other
+path tracked, flagged neither assume-unchanged nor skip-worktree, and identical to HEAD, and every
+symlink on the way from the root is committed too or outside any work tree; any other
 script there (new, edited, or git unreadable) gets only the remote check. A script is under a root
 when its invoked path or its real path is inside it. A URL scheme (ssh://, git+ssh://) does not
 count as running the remote client. The interpreter that runs a script
@@ -587,22 +588,54 @@ def interpreter_script(name: str, args: list[str]) -> str | None:
     return None
 
 
-def committed(path: str) -> bool:
-    """Whether git shows the file's real path tracked (plain `H`, so neither assume-unchanged nor
-    skip-worktree) and identical to HEAD in its own repository. Any error or doubt is False."""
-    folder, name = os.path.split(os.path.realpath(path))
+def _git(folder: str, *args: str) -> subprocess.CompletedProcess:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env["GIT_OPTIONAL_LOCKS"] = "0"
+    env.update(GIT_OPTIONAL_LOCKS="0", LC_ALL="C")
+    return subprocess.run(["git", "-C", folder, *GIT_SAFE, *args], capture_output=True, text=True,
+                          timeout=10, env=env)
+
+
+def committed(path: str, *, resolve: bool = True) -> bool:
+    """Whether git shows the file (its real path, or with resolve=False the entry itself, so a
+    symlink is judged as a link) tracked as plain `H`, so neither assume-unchanged nor
+    skip-worktree, and identical to HEAD in its own repository. Any error or doubt is False."""
+    target = os.path.realpath(path) if resolve else os.path.join(
+        os.path.realpath(os.path.dirname(os.path.abspath(path))), os.path.basename(path))
+    folder, name = os.path.split(target)
     try:
-        listed = subprocess.run(["git", "-C", folder, *GIT_SAFE, "ls-files", "-v", "--", name],
-                                capture_output=True, text=True, timeout=10, env=env)
+        listed = _git(folder, "ls-files", "-v", "--", name)
         if listed.returncode != 0 or listed.stdout.splitlines() != ["H " + name]:
             return False
-        same = subprocess.run(["git", "-C", folder, *GIT_SAFE, "diff", "--quiet", "--no-ext-diff", "--no-textconv",
-                               "HEAD", "--", name], capture_output=True, timeout=10, env=env)
-        return same.returncode == 0
+        return _git(folder, "diff", "--quiet", "--no-ext-diff", "--no-textconv", "HEAD", "--", name).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
+
+
+def outside_work_tree(folder: str) -> bool:
+    """True only when git positively answers that ``folder`` is in no repository."""
+    try:
+        probe = _git(folder, "rev-parse", "--is-inside-work-tree")
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return probe.returncode == 128 and "not a git repository" in probe.stderr
+
+
+def links_committed(path: str, roots: set[str]) -> bool:
+    """Every symlink between the trusted root and the invoked script is committed where it lives,
+    or lies outside any work tree (the operator's own install), so an uncommitted link cannot lend
+    a root's trust to a script committed somewhere else."""
+    invoked = os.path.normpath(os.path.abspath(path))
+    root = next((r for r in sorted(roots, key=len, reverse=True) if invoked.startswith(r + "/")), None)
+    if root is None:
+        return True
+    current = root
+    for part in invoked[len(root) + 1:].split("/"):
+        current = os.path.join(current, part)
+        if os.path.islink(current) and not (
+            committed(current, resolve=False) or outside_work_tree(os.path.dirname(current))
+        ):
+            return False
+    return True
 
 
 def script_problems(tokens: list[str], ctx: Context, relative_ok: bool, depth: int) -> list[str]:
@@ -650,7 +683,7 @@ def script_problems(tokens: list[str], ctx: Context, relative_ok: bool, depth: i
     text = raw.decode("utf-8", errors="ignore")
     trusted = under(os.path.normpath(os.path.abspath(path)), ctx.trusted_roots) or \
         under(os.path.realpath(path), ctx.trusted_roots)
-    if trusted and committed(path):
+    if trusted and committed(path) and links_committed(path, ctx.trusted_roots):
         return []
     found = remote_problems(text)
     if not trusted:
