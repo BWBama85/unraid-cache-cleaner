@@ -68,7 +68,7 @@ a { color: var(--accent); }
   box-shadow: inset 3px 0 0 var(--accent); }
 main { padding: 1.5rem 2rem; max-width: 1150px; width: 100%; }
 h1 { font-size: 1.5rem; font-weight: 600; margin: 0 0 .25rem; }
-h2, th, .tile .l, .label { font-variant: all-small-caps; letter-spacing: .06em; }
+h2, th, .tile .l, .label { font-variant-caps: all-small-caps; letter-spacing: .06em; }
 h2 { font-size: 1.15rem; font-weight: 600; margin: 2rem 0 .5rem; color: var(--muted); }
 .sub { color: var(--muted); margin: 0 0 1rem; font-size: .9rem; }
 .nav { margin: .1rem 0 1rem; font-size: .9rem; }

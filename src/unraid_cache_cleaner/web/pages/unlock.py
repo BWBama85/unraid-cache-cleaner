@@ -10,7 +10,7 @@ from ..layout import NavItems, _ACTION_FOOTER, _READONLY_FOOTER, _page
 #: The routes an ``/actions/unlock`` may redirect back to after minting a session.
 #: A closed allow-list (never the raw client value) so the ``next`` field can never
 #: become an open redirect — an unrecognized value falls back to the report root.
-_UNLOCK_NEXT_ALLOWED = ("/", "/actions")
+_UNLOCK_NEXT_ALLOWED = ("/", "/actions", "/actions/rescan")
 
 
 def _unlock_next(raw: object) -> str:
@@ -68,6 +68,7 @@ def render_report_locked_html(
     error: bool = False,
     nav: Optional[NavItems] = None,
     active: Optional[str] = None,
+    next_path: str = "/",
 ) -> str:
     """The ``403`` for a gated report request from a browser (#85): the unlock entry
     point. Carries the no-JS token form so an operator can establish the ``ucc_session``
@@ -78,7 +79,7 @@ def render_report_locked_html(
         "browser, or send it as an <code>X-Action-Token</code> header."
     )
     return _render_locked(
-        "Report locked", lead, next_path="/", can_unlock=can_unlock, error=error, nav=nav, active=active
+        "Report locked", lead, next_path=next_path, can_unlock=can_unlock, error=error, nav=nav, active=active
     )
 
 

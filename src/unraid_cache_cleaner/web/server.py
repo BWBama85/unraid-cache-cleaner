@@ -315,6 +315,15 @@ class _Handler(BaseHTTPRequestHandler):
 
         return visible_nav(NAV_ENTRIES, NavState(self.server))
 
+    def _safe_nav(self) -> NavItems:
+        """:meth:`_nav` for the error path: a predicate that raised there yields the
+        brand-only shell rather than a second exception and a dropped connection."""
+
+        try:
+            return self._nav()
+        except Exception:  # noqa: BLE001
+            return ()
+
     def _resolve(self, path: str) -> tuple:
         """Return ``(status, content_type, body_bytes)`` for a GET/HEAD route.
 
@@ -339,7 +348,7 @@ class _Handler(BaseHTTPRequestHandler):
                 HTTPStatus.INTERNAL_SERVER_ERROR,
                 _HTML,
                 _page(
-                    "Error", "<h1>500</h1><p>The report could not be rendered.</p>", nav=self._nav()
+                    "Error", "<h1>500</h1><p>The report could not be rendered.</p>", nav=self._safe_nav()
                 ).encode("utf-8"),
             )
 
@@ -367,7 +376,10 @@ class _Handler(BaseHTTPRequestHandler):
                 ).encode("utf-8")
                 return HTTPStatus.FORBIDDEN, "application/json; charset=utf-8", body
             page = render_report_locked_html(
-                can_unlock=self._can_unlock(), nav=self._nav(), active=_page_path(path)
+                can_unlock=self._can_unlock(),
+                nav=self._nav(),
+                active=rescan_page.PATH,
+                next_path=rescan_page.PATH,
             )
             return HTTPStatus.FORBIDDEN, "text/html; charset=utf-8", page.encode("utf-8")
         status = rescan.status()
@@ -654,7 +666,11 @@ class _Handler(BaseHTTPRequestHandler):
             )
             if next_path == "/actions"
             else render_report_locked_html(
-                can_unlock=can_unlock, error=True, nav=self._nav(), active=duplicates_page.PATH
+                can_unlock=can_unlock,
+                error=True,
+                nav=self._nav(),
+                active=next_path,
+                next_path=next_path,
             )
         )
         self._write_html(HTTPStatus.FORBIDDEN, locked)
@@ -724,7 +740,11 @@ class _Handler(BaseHTTPRequestHandler):
             self._write_html(
                 HTTPStatus.FORBIDDEN,
                 render_report_locked_html(
-                    can_unlock=self._can_unlock(), error=True, nav=self._nav(), active=rescan_page.PATH
+                    can_unlock=self._can_unlock(),
+                    error=True,
+                    nav=self._nav(),
+                    active=rescan_page.PATH,
+                    next_path=rescan_page.PATH,
                 ),
             )
             return

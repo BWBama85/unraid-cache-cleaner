@@ -188,6 +188,29 @@ class NavShellTests(unittest.TestCase):
         self.assertEqual(cross[0], 403)
         self.assertEqual([href for href, _ in _nav_links(cross[1].decode("utf-8"))], ["/", "/actions", "/actions/rescan"])
 
+    def test_regeneration_unlock_returns_to_the_status_page(self) -> None:
+        form = {"Content-Type": "application/x-www-form-urlencoded"}
+        with self._full_server() as base:
+            _, locked = _fetch(base + "/actions/rescan")
+            bad = wa._post(base + "/actions/unlock", b"next=/actions/rescan&token=bad", form)
+            good = wa._post_noredirect(base + "/actions/unlock", b"next=/actions/rescan&token=tok", form)
+        self.assertIn('name="next" value="/actions/rescan"', locked.decode("utf-8"))
+        self.assertEqual(_active(bad[1].decode("utf-8")), ["/actions/rescan"])
+        self.assertIn('name="next" value="/actions/rescan"', bad[1].decode("utf-8"))
+        self.assertEqual(good[0], 303)
+        self.assertEqual(good[1].get("Location"), "/actions/rescan")
+
+    def test_error_page_survives_a_failing_nav_predicate(self) -> None:
+        class Broken(DuplicateReportViewer):
+            @property
+            def has_history(self) -> bool:
+                raise RuntimeError("boom")
+
+        with _serve_viewer(Broken(lambda: None)) as base:
+            status, body = _fetch(base + "/")
+        self.assertEqual(status, 500)
+        self.assertEqual(_nav_links(body.decode("utf-8")), [])
+
     def test_direct_viewer_calls_derive_nav_from_their_own_wiring(self) -> None:
         viewer = DuplicateReportViewer(lambda: None, action_history=lambda: [], rescan_enabled=True)
         expected = ["/", "/actions", "/actions/rescan"]
@@ -346,7 +369,8 @@ class TileHierarchyTests(unittest.TestCase):
     def test_all_zero_hash_counters_collapse_to_one_line(self) -> None:
         html = render_report_html(_report(**_ZERO_HASH))
         self.assertEqual(html.count('class="diag"'), 1)
-        self.assertIn("nothing flagged", html)
+        self.assertIn("no hash results", html)
+        self.assertNotIn(" ran ", html)
         for label in ("Hash-confirmed", "Sample-match", "Unhashable", "Redundant in upgrades"):
             self.assertNotIn(label, html)
 
