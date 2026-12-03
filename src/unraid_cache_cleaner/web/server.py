@@ -742,11 +742,12 @@ class _Handler(BaseHTTPRequestHandler):
                 HTTPStatus.FORBIDDEN,
                 render_report_locked_html(
                     # The Regenerate button lives on the report, so unlocking returns
-                    # there to retry; only the status GET unlocks back to the status page.
+                    # there (next=/) to retry; the browser is at /actions/rescan, so that
+                    # page stays marked current.
                     can_unlock=self._can_unlock(),
                     error=True,
                     nav=self._nav(),
-                    active=duplicates_page.PATH,
+                    active=rescan_page.PATH,
                 ),
             )
             return

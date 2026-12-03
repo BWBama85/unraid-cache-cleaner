@@ -178,7 +178,7 @@ class NavShellTests(unittest.TestCase):
             cases = {
                 "history unlock, wrong token": (wa._post(base + "/actions/unlock", b"next=/actions&token=bad", form), "/actions"),
                 "report unlock, wrong token": (wa._post(base + "/actions/unlock", b"next=/&token=bad", form), "/"),
-                "rescan form, wrong token": (wa._post(base + "/actions/rescan", b"token=bad", form), "/"),
+                "rescan form, wrong token": (wa._post(base + "/actions/rescan", b"token=bad", form), "/actions/rescan"),
             }
             cross = wa._post(base + "/actions/preview", b"", {**form, "Origin": "http://evil.example"})
         for name, ((status, body), active) in cases.items():
