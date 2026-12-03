@@ -5,32 +5,25 @@ from __future__ import annotations
 
 from typing import List, Optional
 
-from ..components import _esc, _fmt_bytes, _path_html, _tiles, _utc_stamp
-from ..layout import NavEntry, NavItems, _page, ops_footer
+from ..components import _esc, _fmt_bytes, _path_html, _stamp, _tag, _tiles
+from ..layout import NavEntry, NavItems, _page, operations_of, ops_footer
 
 PATH = "/extraction"
 API_PATH = "/api/extraction"
 
 
-def _visible(state: object) -> bool:
-    operations = getattr(getattr(state, "services", None), "operations", None)
-    return operations is not None and operations.extraction_visible()
-
-
-NAV = NavEntry("Extraction", PATH, _visible)
+NAV = NavEntry(
+    "Extraction", PATH, lambda state: operations_of(state) is not None and operations_of(state).extraction_visible()
+)
 
 _STATE_CSS = {"extracted": "keep", "failed": "bad", "claim expired": "bad", "deferred": "unknown"}
 
 
-def _stamp(value: object) -> str:
-    return _utc_stamp(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else "—"
-
-
 def _archive_row(row: dict) -> str:
     state = str(row.get("state") or "unknown")
-    tags = f'<span class="tag {_STATE_CSS.get(state, "unknown")}">{_esc(state)}</span>'
+    tags = _tag(state, _STATE_CSS.get(state, "unknown"))
     if row.get("future_mtime"):
-        tags += ' <span class="tag bad">future mtime</span>'
+        tags += " " + _tag("future mtime", "bad")
     when = row.get("extracted_at") or row.get("claimed_at") or row.get("outcome_at")
     size = row.get("size")
     return (
@@ -45,11 +38,7 @@ def _archive_row(row: dict) -> str:
 
 
 def _output_row(row: dict) -> str:
-    tag = (
-        '<span class="tag keep">protected</span>'
-        if row.get("protected")
-        else '<span class="tag unknown">expired</span>'
-    )
+    tag = _tag("protected", "keep") if row.get("protected") else _tag("expired", "unknown")
     return (
         "<tr>"
         f'<td>{_path_html(row.get("output_path", "?"))}</td>'

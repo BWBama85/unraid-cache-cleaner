@@ -5,12 +5,12 @@ from __future__ import annotations
 
 from typing import List, Optional
 
-from ..components import _esc, _fmt_bytes, _path_html, _render_messages, _stat_line, _tiles, _utc_stamp
-from ..layout import NavEntry, NavItems, _page, ops_footer
+from ..components import _esc, _fmt_bytes, _path_html, _render_messages, _stamp, _stat_line, _tag, _tiles
+from ..layout import NavEntry, NavItems, _page, operations_of, ops_footer
 
 PATH = "/cleanup"
 API_PATH = "/api/cleanup"
-NAV = NavEntry("Cleanup", PATH, lambda state: getattr(state.services, "operations", None) is not None)
+NAV = NavEntry("Cleanup", PATH, lambda state: operations_of(state) is not None)
 
 
 def _duration(seconds: object) -> str:
@@ -28,14 +28,6 @@ def _duration(seconds: object) -> str:
     if minutes:
         return f"{minutes}m {secs}s"
     return f"{secs}s"
-
-
-def _stamp(value: object) -> str:
-    return _utc_stamp(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else "—"
-
-
-def _status_tag(text: object, css: str) -> str:
-    return f'<span class="tag {css}">{_esc(text)}</span>'
 
 
 def _run_summary(report: dict) -> str:
@@ -80,10 +72,10 @@ def _run_summary(report: dict) -> str:
 
 def _candidate_row(row: dict) -> str:
     if row.get("future_mtime"):
-        status = _status_tag("future mtime", "bad")
-        age = f'{_status_tag("future mtime", "bad")} eligible {_esc(_stamp(row.get("eligible_at")))} at the earliest'
+        status = _tag("future mtime", "bad")
+        age = f'{_tag("future mtime", "bad")} eligible {_esc(_stamp(row.get("eligible_at")))} at the earliest'
     else:
-        status = _status_tag("eligible", "keep") if row.get("eligible") else _status_tag("waiting", "unknown")
+        status = _tag("eligible", "keep") if row.get("eligible") else _tag("waiting", "unknown")
         left = row.get("age_remaining_seconds") or 0
         age = "reached" if not left else f"{_esc(_duration(left))} left"
     grace_left = row.get("grace_remaining_seconds") or 0
@@ -133,7 +125,7 @@ def _action_row(row: dict) -> str:
         "<tr>"
         f'<td class="num">{_esc(_stamp(row.get("occurred_at")))}</td>'
         f'<td>{_esc(row.get("action", "?"))}</td>'
-        f"<td>{_status_tag(status, css)}</td>"
+        f"<td>{_tag(status, css)}</td>"
         f'<td class="num">{_esc(_fmt_bytes(row.get("size", 0)))}</td>'
         f'<td>{_path_html(row.get("path", "?"))}</td>'
         f'<td>{_esc(row.get("message", ""))}</td>'

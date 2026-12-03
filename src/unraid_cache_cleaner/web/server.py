@@ -348,6 +348,7 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._history_auth_denied(path)
             if route.gate == _GATE_REPORT and not self._report_view_authorized():
                 return self._report_auth_denied(path)
+            self._csp_form_self = route.form_self
             return route.handle(self, path)
         except Exception:  # noqa: BLE001 — never drop the connection with no reply
             LOGGER.exception("web handler failed for %s", path)
@@ -417,7 +418,7 @@ class _Handler(BaseHTTPRequestHandler):
     _csp_connect_self: bool = False
 
     #: Whether this response's CSP allows ``form-action 'self'`` although actions are
-    #: off: set only by the ``/logs`` page, whose filter is a same-origin GET form.
+    #: off: copied from the served route's ``Route.form_self``.
     _csp_form_self: bool = False
 
     #: The request's query string, for the GET routes that read one (``/logs``).
@@ -969,12 +970,15 @@ class _Handler(BaseHTTPRequestHandler):
 class Route:
     """One GET/HEAD route: the paths it answers, its ``(handler, path) -> (status,
     content_type, body)`` function, the auth gate checked before it runs, and the
-    page's sidebar entry (``None`` for API/status-only routes)."""
+    page's sidebar entry (``None`` for API/status-only routes). ``form_self`` grants the
+    response ``form-action 'self'`` for a page whose same-origin GET form must work with
+    actions off."""
 
     paths: Tuple[str, ...]
     handle: Callable[[_Handler, str], tuple]
     gate: Optional[str] = None
     nav: Optional[NavEntry] = None
+    form_self: bool = False
 
 
 def _get_report_html(handler: _Handler, path: str) -> tuple:
@@ -1029,7 +1033,6 @@ def _get_extraction_api(handler: _Handler, path: str) -> tuple:
 
 
 def _get_logs_html(handler: _Handler, path: str) -> tuple:
-    handler._csp_form_self = True
     return _html(handler._operations.render_logs_html(handler._query, nav=handler._nav()))
 
 
@@ -1049,7 +1052,7 @@ _GET_ROUTES: Tuple[Route, ...] = (
     Route((cleanup_page.API_PATH,), _get_cleanup_api, _GATE_REPORT),
     Route((extraction_page.PATH,), _get_extraction_html, _GATE_REPORT, extraction_page.NAV),
     Route((extraction_page.API_PATH,), _get_extraction_api, _GATE_REPORT),
-    Route((logs_page.PATH,), _get_logs_html, _GATE_REPORT, logs_page.NAV),
+    Route((logs_page.PATH,), _get_logs_html, _GATE_REPORT, logs_page.NAV, form_self=True),
     Route((logs_page.API_PATH,), _get_logs_api, _GATE_REPORT),
     Route(("/healthz",), _get_healthz),
 )

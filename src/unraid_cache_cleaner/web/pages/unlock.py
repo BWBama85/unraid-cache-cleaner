@@ -74,13 +74,13 @@ def render_report_locked_html(
     point. Carries the no-JS token form so an operator can establish the ``ucc_session``
     even though ``/`` — the page they normally unlock through — is itself gated."""
 
-    what = "This report is" if next_path in ("/", "/actions/rescan") else "This page is"
+    is_report = next_path in ("/", "/actions/rescan")
     lead = (
-        f"{what} protected. Enter the <code>WEB_ACTION_TOKEN</code> to unlock this "
-        "browser, or send it as an <code>X-Action-Token</code> header."
+        f"This {'report' if is_report else 'page'} is protected. Enter the <code>WEB_ACTION_TOKEN</code> "
+        "to unlock this browser, or send it as an <code>X-Action-Token</code> header."
     )
     return _render_locked(
-        "Report locked" if what == "This report is" else "Page locked", lead, next_path=next_path, can_unlock=can_unlock, error=error, nav=nav, active=active
+        "Report locked" if is_report else "Page locked", lead, next_path=next_path, can_unlock=can_unlock, error=error, nav=nav, active=active
     )
 
 

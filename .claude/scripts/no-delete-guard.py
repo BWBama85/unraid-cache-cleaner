@@ -683,9 +683,9 @@ def script_problems(tokens: list[str], ctx: Context, relative_ok: bool, depth: i
     text = raw.decode("utf-8", errors="ignore")
     trusted = under(os.path.normpath(os.path.abspath(path)), ctx.trusted_roots) or \
         under(os.path.realpath(path), ctx.trusted_roots)
-    if trusted and committed(path) and links_committed(path, ctx.trusted_roots):
-        return []
     found = remote_problems(text)
+    if trusted and found and committed(path) and links_committed(path, ctx.trusted_roots):
+        return []
     if not trusted:
         first_line = text.split("\n", 1)[0]
         if python or (by_path and first_line.startswith("#!") and "python" in first_line):

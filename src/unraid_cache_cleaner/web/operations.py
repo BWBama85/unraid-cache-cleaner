@@ -14,8 +14,10 @@ import time
 from typing import Callable, Dict, List, Optional
 from urllib.parse import parse_qs
 
+from ..extractor import DEFERRED_INCOMPLETE, EXTRACTED, FAILED
 from ..logbuffer import RingBufferHandler
 from ..state import CLAIM_TTL_SECONDS
+from .components import _number
 from .layout import NavItems
 from .pages import cleanup as cleanup_page
 from .pages import extraction as extraction_page
@@ -32,16 +34,8 @@ CleanupStateProvider = Callable[[], Optional[dict]]
 #: :class:`~unraid_cache_cleaner.state.ExtractionLedgerReader`.
 ExtractionLedgerProvider = Callable[[], Optional[dict]]
 
-LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
-
-_DEFERRED = "deferred_incomplete"
-_FAILED = "failed"
-
-
-def _number(value: object) -> Optional[float]:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    return float(value)
+#: How an archive's latest recorded outcome reads when the ledger has no row for it.
+_OUTCOME_STATE = {DEFERRED_INCOMPLETE: "deferred", FAILED: "failed"}
 
 
 class OperationsViewer:
@@ -95,6 +89,16 @@ class OperationsViewer:
     # -- sources ---------------------------------------------------------------- #
 
     @staticmethod
+    def _render(build: Callable[[], dict], render: Callable[..., str], what: str, nav: Optional[NavItems]) -> str:
+        """``render(build())``, or the page's empty state if either step raises."""
+
+        try:
+            return render(build(), nav=nav)
+        except Exception:  # noqa: BLE001 — structural surprise degrades to the empty state
+            LOGGER.warning("rendering the %s page failed; showing empty state", what, exc_info=True)
+            return render(None, nav=nav)
+
+    @staticmethod
     def _call(source: Optional[Callable[[], object]], what: str) -> object:
         if source is None:
             return None
@@ -142,12 +146,7 @@ class OperationsViewer:
         }
 
     def render_cleanup_html(self, *, nav: Optional[NavItems] = None) -> str:
-        try:
-            payload = self.cleanup_api()
-            return cleanup_page.render_cleanup_html(payload, nav=nav)
-        except Exception:  # noqa: BLE001 — structural surprise degrades to the empty state
-            LOGGER.warning("rendering the cleanup page failed; showing empty state", exc_info=True)
-            return cleanup_page.render_cleanup_html(None, nav=nav)
+        return self._render(self.cleanup_api, cleanup_page.render_cleanup_html, "cleanup", nav)
 
     # -- extraction (#117) ------------------------------------------------------ #
 
@@ -214,16 +213,12 @@ class OperationsViewer:
 
     @staticmethod
     def _archive_state(entry: dict) -> str:
-        if entry["ledger_status"] == "extracted":
-            return "extracted"
+        if entry["ledger_status"] == EXTRACTED:
+            return EXTRACTED
         if entry["ledger_status"] == "claimed":
             return "claim expired" if entry["claim_expired"] else "claimed"
         outcome = entry.get("outcome")
-        if outcome == _DEFERRED:
-            return "deferred"
-        if outcome == _FAILED:
-            return "failed"
-        return str(outcome or "unknown").replace("_", " ")
+        return _OUTCOME_STATE.get(outcome) or str(outcome or "unknown").replace("_", " ")
 
     def _output(self, row: dict, now: float) -> dict:
         created = _number(row.get("created_at"))
@@ -237,18 +232,14 @@ class OperationsViewer:
         }
 
     def render_extraction_html(self, *, nav: Optional[NavItems] = None) -> str:
-        try:
-            return extraction_page.render_extraction_html(self.extraction_api(), nav=nav)
-        except Exception:  # noqa: BLE001
-            LOGGER.warning("rendering the extraction page failed; showing empty state", exc_info=True)
-            return extraction_page.render_extraction_html(None, nav=nav)
+        return self._render(self.extraction_api, extraction_page.render_extraction_html, "extraction", nav)
 
     # -- logs (#118) ------------------------------------------------------------ #
 
     def logs_api(self, query: str = "") -> dict:
         params = parse_qs(query or "", keep_blank_values=False)
         raw_level = (params.get("level") or [""])[0].strip()
-        level = raw_level.upper() if raw_level.upper() in LOG_LEVELS else None
+        level = raw_level.upper() if raw_level.upper() in logs_page.LEVELS else None
         prefix = (params.get("logger") or [""])[0].strip() or None
         payload = {
             "available": self._log_buffer is not None,
@@ -271,8 +262,4 @@ class OperationsViewer:
         return payload
 
     def render_logs_html(self, query: str = "", *, nav: Optional[NavItems] = None) -> str:
-        try:
-            return logs_page.render_logs_html(self.logs_api(query), nav=nav)
-        except Exception:  # noqa: BLE001
-            LOGGER.warning("rendering the logs page failed; showing empty state", exc_info=True)
-            return logs_page.render_logs_html(None, nav=nav)
+        return self._render(lambda: self.logs_api(query), logs_page.render_logs_html, "logs", nav)

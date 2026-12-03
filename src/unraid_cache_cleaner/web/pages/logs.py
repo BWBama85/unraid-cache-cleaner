@@ -5,21 +5,17 @@ from __future__ import annotations
 
 from typing import List, Optional
 
-from ..components import _esc, _utc_stamp
-from ..layout import NavEntry, NavItems, _page, ops_footer
+from ..components import _esc, _stamp, _tag
+from ..layout import NavEntry, NavItems, _page, operations_of, ops_footer
 
 PATH = "/logs"
 API_PATH = "/api/logs"
 
 
-def _visible(state: object) -> bool:
-    operations = getattr(getattr(state, "services", None), "operations", None)
-    return operations is not None and operations.logs_enabled
+NAV = NavEntry("Logs", PATH, lambda state: operations_of(state) is not None and operations_of(state).logs_enabled)
 
-
-NAV = NavEntry("Logs", PATH, _visible)
-
-_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+#: The levels the filter offers and the API accepts.
+LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 _LEVEL_CSS = {"WARNING": "unknown", "ERROR": "bad", "CRITICAL": "bad"}
 
 _LIMITATION = (
@@ -33,7 +29,7 @@ def _filter_form(filters: dict) -> str:
     current = filters.get("level") or ""
     options = '<option value="">any level</option>' + "".join(
         f'<option value="{name}"{" selected" if name == current else ""}>{name} and above</option>'
-        for name in _LEVELS
+        for name in LEVELS
     )
     return (
         f'<form method="get" action="{PATH}" class="controls">'
@@ -47,12 +43,10 @@ def _filter_form(filters: dict) -> str:
 def _line_row(line: dict) -> str:
     level = str(line.get("level") or "?")
     css = _LEVEL_CSS.get(level, "tracked")
-    ts = line.get("ts")
-    stamp = _utc_stamp(ts) if isinstance(ts, (int, float)) and not isinstance(ts, bool) else "?"
     return (
         "<tr>"
-        f'<td class="num">{_esc(stamp)}</td>'
-        f'<td><span class="tag {css}">{_esc(level)}</span></td>'
+        f'<td class="num">{_esc(_stamp(line.get("ts"), "?"))}</td>'
+        f"<td>{_tag(level, css)}</td>"
         f'<td><code class="path">{_esc(line.get("logger", ""))}</code></td>'
         f'<td><pre class="log">{_esc(line.get("message", ""))}</pre></td>'
         "</tr>"

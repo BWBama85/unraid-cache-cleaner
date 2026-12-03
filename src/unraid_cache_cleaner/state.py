@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 from typing import Callable, Optional, Sequence, TypeVar
 
+from .extractor import SKIPPED_PRESENT
 from .models import (
     CLAIM_BUSY,
     CLAIM_DONE,
@@ -106,7 +107,7 @@ class _ReadOnlyStore:
         self._lock = threading.Lock()
         self._conn: Optional[sqlite3.Connection] = None
 
-    def _read(self, query: "Callable[[sqlite3.Connection], T]") -> "Optional[T]":
+    def _read(self, query: Callable[[sqlite3.Connection], T]) -> Optional[T]:
         """Run ``query`` inside one read transaction (a single WAL snapshot, so related
         tables are mutually consistent), or return ``None`` when the store is unusable."""
 
@@ -193,9 +194,9 @@ class CleanupStateReader(_ReadOnlyStore):
         ).fetchall()
         actions = conn.execute(
             "SELECT path, action, status, size, message, occurred_at FROM actions "
-            "WHERE action NOT LIKE ? AND NOT (action = 'extract' AND status = 'skipped_present') "
+            "WHERE action NOT LIKE ? AND NOT (action = 'extract' AND status = ?) "
             "ORDER BY occurred_at DESC, id DESC LIMIT ?",
-            (_WEB_RECLAIM_LIKE, self._limit),
+            (_WEB_RECLAIM_LIKE, SKIPPED_PRESENT, self._limit),
         ).fetchall()
         return {
             "candidates": [dict(row) for row in candidates],

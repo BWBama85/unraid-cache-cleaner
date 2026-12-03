@@ -86,6 +86,25 @@ def _utc_stamp(epoch: float) -> str:
         return str(epoch)
 
 
+def _number(value: object) -> Optional[float]:
+    """``value`` as a float when it is a real number (not a bool), else ``None``."""
+
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def _stamp(value: object, missing: str = "—") -> str:
+    """:func:`_utc_stamp` of a stored epoch, or ``missing`` when it is not a number."""
+
+    number = _number(value)
+    return missing if number is None else _utc_stamp(number)
+
+
+def _tag(text: object, css: str) -> str:
+    return f'<span class="tag {css}">{_esc(text)}</span>'
+
+
 def _as_int(value: object) -> int:
     try:
         return int(value)  # type: ignore[arg-type]

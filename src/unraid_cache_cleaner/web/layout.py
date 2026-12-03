@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, Optional, Sequence, Tuple
 
-from .components import _esc, _utc_stamp
+from .components import _esc, _stamp
 
 #: Visible navigation: ``(title, path)`` pairs in display order.
 NavItems = Sequence[Tuple[str, str]]
@@ -30,6 +30,12 @@ class NavEntry:
     title: str
     path: str
     enabled: Callable[[NavState], bool] = lambda state: True
+
+
+def operations_of(state: NavState) -> Optional[object]:
+    """The operations viewer attached to the server, or ``None``."""
+
+    return getattr(state.services, "operations", None)
 
 
 def visible_nav(entries: Sequence[NavEntry], state: NavState) -> Tuple[Tuple[str, str], ...]:
@@ -147,8 +153,7 @@ def ops_footer(now: object, extra: str = "") -> str:
     """The footer for a read-only operations page: what it is, and when its data was
     read, since nothing on it updates live. ``extra`` is trusted, self-authored HTML."""
 
-    stamp = _utc_stamp(now) if isinstance(now, (int, float)) and not isinstance(now, bool) else "?"
-    return f"read-only view &middot; this page never deletes anything &middot; as of {_esc(stamp)}{extra}"
+    return f"read-only view &middot; this page never deletes anything &middot; as of {_esc(_stamp(now, '?'))}{extra}"
 
 
 def _nav_html(nav: NavItems, active: Optional[str]) -> str:
