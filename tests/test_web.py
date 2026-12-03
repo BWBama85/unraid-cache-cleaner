@@ -25,6 +25,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from unraid_cache_cleaner.web import (
     DuplicateReportServer,
     DuplicateReportViewer,
+    build_server,
+    file_report_provider,
+    render_actions_html,
+    render_reclaim_confirm_html,
+    render_reclaim_notice_html,
+    render_report_html,
+)
+from unraid_cache_cleaner.web.security import (
     _effective_allowed_hosts,
     _host_allowed,
     _host_only,
@@ -32,12 +40,6 @@ from unraid_cache_cleaner.web import (
     _normalize_origin,
     _normalized_allowed_origins,
     _request_origin_ok,
-    build_server,
-    file_report_provider,
-    render_actions_html,
-    render_reclaim_confirm_html,
-    render_reclaim_notice_html,
-    render_report_html,
 )
 from unraid_cache_cleaner.web_actions import ReclaimResponse, ReclaimResult
 

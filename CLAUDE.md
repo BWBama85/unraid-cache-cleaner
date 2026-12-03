@@ -22,6 +22,7 @@ Single package: `src/unraid_cache_cleaner/`.
 | `planner.py` | Protection plan, path normalization, orphan detection |
 | `service.py` | Orchestration: scan cycle, deletion, JSON report, logging |
 | `state.py` | SQLite candidate/action persistence |
+| `web/` | Web GUI package: `server.py` (route table, gates, CSP), `security.py`, `viewer.py`, `layout.py` (shell + nav + tokens), `components.py`, `pages/` (one module per page) |
 
 Tests live in `tests/` and run with `unittest`.
 

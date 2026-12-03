@@ -1,6 +1,6 @@
 """Report regeneration for the web action layer (#77).
 
-The read-only viewer (``web.py``) never fans out to Plex on a GET — a page load only
+The read-only viewer (the ``web`` package) never fans out to Plex on a GET — a page load only
 reads the on-disk snapshot the ``plex-duplicates`` subcommand (or a cron) already
 wrote. Rescan is the deliberate exception: an authorized, POST-only trigger that
 regenerates *our* duplicate report from the browser instead of waiting for the CLI.

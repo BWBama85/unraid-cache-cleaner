@@ -28,12 +28,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from unraid_cache_cleaner.arr import ArrClientError
 from unraid_cache_cleaner.config import Config
 from unraid_cache_cleaner.web_rescan import ReportRescanService, RescanStatus
-from unraid_cache_cleaner.web import (
+from unraid_cache_cleaner.web.components import _js_literal
+from unraid_cache_cleaner.web.pages.rescan import (
     _RESCAN_POLL_HINT,
     _RESCAN_POLL_HINT_ID,
     _RESCAN_POLL_MAX_FAILURES,
     _RESCAN_POLL_SECONDS,
-    _js_literal,
+)
+from unraid_cache_cleaner.web import (
     DuplicateReportServer,
     DuplicateReportViewer,
     build_server,
