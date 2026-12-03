@@ -97,7 +97,27 @@ An optional Radarr/Sonarr association layer that enriches the report with whethe
 
 The join differs by kind, because the two id joins are not equally reliable. **Movies** are *id-anchored*: Plex's `tmdb://` guid is the same TMDB id Radarr keys on, so within a group whose id Radarr tracks, the basename-matching copy is `tracked` and the other redundant copies are `untracked` (safe); if the id is absent, not in Radarr, or no basename matches, every copy is `unknown`. **Episodes** match by *basename only*: Plex's episode `Guid`s are episode-level, not the series TVDB id Sonarr keys on, so a copy whose basename Sonarr tracks is `tracked` and any other copy is `unknown` — never falsely `untracked`. The reporter constructs a client only when both its URL and API key are set; an unconfigured layer leaves the report byte-identical to a Plex-only run, and a configured-but-unreachable `*arr` logs a warning and degrades that kind to `unknown` rather than failing the report.
 
-### `web.py` (viewer + HTTP wiring)
+### `web/` (viewer + HTTP wiring)
+
+A package (#115), so a new page is a module plus one route-table entry:
+
+| Module | Responsibility |
+| --- | --- |
+| `server.py` | `_Handler`, the GET route table (`_GET_ROUTES`: paths, handler, auth gate, optional nav entry — `NAV_ENTRIES` is derived from it), POST dispatch, headers/CSP, `DuplicateReportServer`, `build_server` |
+| `security.py` | Pure CSP, CSRF/origin (#63) and Host/DNS-rebinding (#67) policy |
+| `viewer.py` | `ReportProvider`/`ActionHistoryProvider`, `file_report_provider`, `DuplicateReportViewer` |
+| `layout.py` | The shell (`_page`): design-token CSS, sidebar/top-bar nav, footers; `NavEntry`/`NavState` |
+| `components.py` | Escaping, `_fmt_bytes` + its JS twin `JS_FORMAT_BYTES`, tiles, stat lines, demoted paths |
+| `pages/` | One module per page — `duplicates` (report + reclaim flow), `actions` (history), `rescan` each export a renderer, `PATH`, and `NAV` entry; `unlock` holds the locked pages and unlock form, which have no nav entry of their own |
+
+Adding a page is a page module plus one `_GET_ROUTES` entry whose `nav` is the module's
+`NAV`. Each `NAV` entry carries an enabled-predicate over `NavState` (is the history
+store wired? is a rescan service attached? — read from the server's attached services); the server filters the registry per request
+and passes the visible entries to the renderer, which marks its own path
+`aria-current="page"`. Nav visibility never decides routing or auth — a hidden page's
+route still answers exactly as before. The package `__init__` re-exports the public
+names (`build_server`, `file_report_provider`, `DuplicateReportServer`, the renderers) so
+`cli.py` and callers keep importing `unraid_cache_cleaner.web`.
 
 The project's **first inbound listener** — every other surface is an outbound
 client. A stdlib `ThreadingHTTPServer` + `BaseHTTPRequestHandler` (no
@@ -123,7 +143,7 @@ history gate — set both to gate the whole read surface. Because `/` is the pag
 unlocks through, gating it exposes a no-JS unlock entry point: the 403 page carries a bare
 token form posting to `POST /actions/unlock`, which validates the token via
 `ReclaimService.authorized` (never reading the report), mints the `ucc_session`, and
-`303`-redirects back (`next` is restricted to a `/`|`/actions` allow-list, never an open
+`303`-redirects back (`next` is restricted to a `/`|`/actions`|`/actions/rescan` allow-list, never an open
 redirect). Every dynamic response also carries `Cache-Control: no-store` so a shared proxy
 cannot replay a cookie-authorized report to an unauthenticated client. The
 rendering functions are pure over the report dict, and the report is supplied by
@@ -157,7 +177,7 @@ half-written file.
 ### `web_actions.py` (action layer, opt-in)
 
 The **first outside-triggered mutation of media**, off unless
-`WEB_ENABLE_ACTIONS=true`. `web.py` parses the reclaim request (`POST /api/reclaim`
+`WEB_ENABLE_ACTIONS=true`. `web/server.py` parses the reclaim request (`POST /api/reclaim`
 JSON, or the no-JS `POST /actions/reclaim` browser form) into
 `{rating_key, part_id}` targets and hands them to `ReclaimService`, which owns the
 entire safety envelope and is constructed with injected collaborators (report
@@ -240,7 +260,7 @@ distinct `web-reclaim:reconcile` action.
 ### `web_rescan.py` (report regeneration, opt-in)
 
 Regenerating *our* duplicate report from the browser (#77) — a POST-only, authorized
-exception to "a GET never reaches Plex". `web.py` routes `POST /api/rescan` (JSON) and
+exception to "a GET never reaches Plex". `web/server.py` routes `POST /api/rescan` (JSON) and
 the no-JS `POST /actions/rescan` (report-page button) through the same token/unlock gate
 and origin/`Host` hardening as a reclaim, then calls `ReportRescanService.trigger`, which
 hands the (minutes-long, Plex-fanning) work to a background daemon thread and returns
@@ -268,10 +288,10 @@ The service fails closed:
 
 ## Current Scope
 
-This version focuses on safe orphan cleanup for qBittorrent download/cache paths. It ships a web viewer for the Plex duplicate report (`web.py`) and an opt-in, fail-closed action layer to reclaim duplicates from the browser (`web_actions.py`, `WEB_ENABLE_ACTIONS=true`), but does not yet:
+This version focuses on safe orphan cleanup for qBittorrent download/cache paths. It ships a web viewer for the Plex duplicate report (`web/`) and an opt-in, fail-closed action layer to reclaim duplicates from the browser (`web_actions.py`, `WEB_ENABLE_ACTIONS=true`), but does not yet:
 
 - subscribe to qBittorrent push events
-- regenerate the report or trigger a Plex rescan from the web UI (it serves the on-disk snapshot)
+- trigger a Plex *library* rescan from the web UI (the authorized `Regenerate report` action rebuilds this tool's duplicate report, not Plex's library)
 - offer an undo/quarantine for a completed delete (a read-only action-history UI exists at `/actions`, backed by the audited `web-reclaim:*` rows, but a delete is not reversible)
 - publish metrics
 
