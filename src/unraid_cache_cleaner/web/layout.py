@@ -23,6 +23,9 @@ class NavState:
     page whose visibility depends on its own provider needs no change here."""
 
     services: object
+    #: Whether the request may read what the report gate protects; a predicate must not
+    #: read gated data (or reveal it by its answer) when this is False.
+    report_authorized: bool = True
 
 
 @dataclass(frozen=True)

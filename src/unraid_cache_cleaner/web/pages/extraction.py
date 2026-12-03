@@ -13,7 +13,8 @@ API_PATH = "/api/extraction"
 
 
 NAV = NavEntry(
-    "Extraction", PATH, lambda state: operations_of(state) is not None and operations_of(state).extraction_visible()
+    "Extraction", PATH, lambda state: operations_of(state) is not None
+    and operations_of(state).extraction_visible(read_ledger=state.report_authorized)
 )
 
 _STATE_CSS = {"extracted": "keep", "failed": "bad", "claim expired": "bad", "deferred": "unknown"}
@@ -24,13 +25,12 @@ def _archive_row(row: dict) -> str:
     tags = _tag(state, _STATE_CSS.get(state, "unknown"))
     if row.get("future_mtime"):
         tags += " " + _tag("future mtime", "bad")
-    when = row.get("extracted_at") or row.get("claimed_at") or row.get("outcome_at")
     size = row.get("size")
     return (
         "<tr>"
         f'<td>{_path_html(row.get("archive_path", "?"))}</td>'
         f"<td>{tags}</td>"
-        f'<td class="num">{_esc(_stamp(when))}</td>'
+        f'<td class="num">{_esc(_stamp(row.get("last_change")))}</td>'
         f'<td class="num">{_esc(_fmt_bytes(size) if size is not None else "—")}</td>'
         f'<td>{_esc(row.get("outcome_message") or "")}</td>'
         "</tr>"

@@ -326,7 +326,7 @@ class _Handler(BaseHTTPRequestHandler):
         particular the result page of a reclaim that already deleted files."""
 
         try:
-            return visible_nav(NAV_ENTRIES, NavState(self.server))
+            return visible_nav(NAV_ENTRIES, NavState(self.server, report_authorized=self._report_view_authorized()))
         except Exception:  # noqa: BLE001
             LOGGER.warning("web: a navigation predicate failed; rendering without nav", exc_info=True)
             return ()
@@ -981,21 +981,28 @@ class Route:
     form_self: bool = False
 
 
+def _json(payload: dict) -> tuple:
+    return HTTPStatus.OK, _JSON, json.dumps(payload, sort_keys=True).encode("utf-8")
+
+
+def _html(page: str) -> tuple:
+    return HTTPStatus.OK, _HTML, page.encode("utf-8")
+
+
 def _get_report_html(handler: _Handler, path: str) -> tuple:
-    html = handler._viewer.render_html(script_nonce=handler._csp_nonce, nav=handler._nav())
-    return HTTPStatus.OK, _HTML, html.encode("utf-8")
+    return _html(handler._viewer.render_html(script_nonce=handler._csp_nonce, nav=handler._nav()))
 
 
 def _get_report_api(handler: _Handler, path: str) -> tuple:
-    return HTTPStatus.OK, _JSON, json.dumps(handler._viewer.report_api(), sort_keys=True).encode("utf-8")
+    return _json(handler._viewer.report_api())
 
 
 def _get_actions_html(handler: _Handler, path: str) -> tuple:
-    return HTTPStatus.OK, _HTML, handler._viewer.render_actions_html(nav=handler._nav()).encode("utf-8")
+    return _html(handler._viewer.render_actions_html(nav=handler._nav()))
 
 
 def _get_actions_api(handler: _Handler, path: str) -> tuple:
-    return HTTPStatus.OK, _JSON, json.dumps(handler._viewer.actions_api(), sort_keys=True).encode("utf-8")
+    return _json(handler._viewer.actions_api())
 
 
 def _get_rescan_status(handler: _Handler, path: str) -> tuple:
@@ -1006,14 +1013,6 @@ def _get_rescan_status(handler: _Handler, path: str) -> tuple:
 
 def _get_healthz(handler: _Handler, path: str) -> tuple:
     return HTTPStatus.OK, "text/plain; charset=utf-8", b"ok\n"
-
-
-def _json(payload: dict) -> tuple:
-    return HTTPStatus.OK, _JSON, json.dumps(payload, sort_keys=True).encode("utf-8")
-
-
-def _html(page: str) -> tuple:
-    return HTTPStatus.OK, _HTML, page.encode("utf-8")
 
 
 def _get_cleanup_html(handler: _Handler, path: str) -> tuple:

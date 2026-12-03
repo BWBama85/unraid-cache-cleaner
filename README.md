@@ -364,7 +364,7 @@ carries raw byte counts. The report leads with at most three headline tiles
 | `/cleanup` | GET | [Cleanup page](#operations-pages-cleanup-extraction-logs): last run, orphan candidates with grace/age timers, recent cleaner actions |
 | `/api/cleanup` | GET | `{"available": bool, "report": <last-run JSON or null>, "state_available": bool, "candidates": [...], "actions": [...], ...}` |
 | `/extraction` | GET | Extraction page: each archive's status, extracted files and their protection windows |
-| `/api/extraction` | GET | `{"available": bool, "counts": {...}, "archives": [...], "outputs": [...], ...}` (the claim token is never included) |
+| `/api/extraction` | GET | `{"available": bool, "counts": {...}, "archives": [...], "outputs": [...], ...}` (the claim token is never included; times are epoch seconds with `*_iso` UTC companions) |
 | `/logs` | GET | Logs page: this process's recent log lines; `?level=WARNING` and `?logger=<prefix>` filter |
 | `/api/logs` | GET | `{"available": bool, "lines": [...], ...}`, same filters |
 | `/healthz` | GET | `ok` (liveness) |

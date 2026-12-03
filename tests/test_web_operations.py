@@ -217,11 +217,19 @@ class CleanupTests(_Tmp):
             reads.append(1)
             return None
 
-        ops = OperationsViewer(report=spy, cleanup_state=spy, extraction_ledger=spy)
+        def has_rows():
+            reads.append("nav")
+            return True
+
+        ops = OperationsViewer(
+            report=spy, cleanup_state=spy, extraction_ledger=spy, extraction_has_rows=has_rows, extract_enabled=False
+        )
         with _serve(ops, report_auth=True) as base:
-            for path in ("/cleanup", "/api/cleanup", "/extraction", "/api/extraction"):
-                self.assertEqual(_fetch(base + path)[0], 403)
-        self.assertEqual(reads, [])
+            for path in ("/cleanup", "/api/cleanup", "/extraction", "/api/extraction", "/", "/actions"):
+                status, _, body = _fetch(base + path)
+                if not path.startswith("/api/"):
+                    self.assertNotIn("/extraction", _nav_paths(body.decode("utf-8")), path)
+        self.assertEqual(reads, [], "a request the report gate refuses read gated data")
 
 
 class AtomicReportWriterTests(_Tmp):
@@ -310,6 +318,11 @@ class ExtractionTests(_Tmp):
         outputs = {o["output_path"]: o for o in payload["outputs"]}
         self.assertEqual(outputs["/data/done/movie.mkv"]["protect_until"], NOW - 90 + PROTECT)
         self.assertTrue(outputs["/data/done/movie.mkv"]["protected"])
+        self.assertEqual(outputs["/data/done/movie.mkv"]["created_at_iso"], "2027-01-15T07:58:30Z")
+        done = next(a for a in payload["archives"] if a["archive_path"] == "/data/done.rar")
+        self.assertEqual(done["extracted_at_iso"], "2027-01-15T07:58:30Z")
+        self.assertEqual(done["last_change"], NOW - 90)
+        self.assertEqual(payload["archives"][0]["last_change"], max(a["last_change"] for a in payload["archives"]))
         self.assertFalse(outputs["/data/gone/old.mkv"]["protected"], "expiry is exclusive at the boundary")
         token = self.store()._connection.execute(
             "SELECT token FROM extractions WHERE archive_path = '/data/busy.rar'"

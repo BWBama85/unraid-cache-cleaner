@@ -34,6 +34,17 @@ CleanupStateProvider = Callable[[], Optional[dict]]
 #: :class:`~unraid_cache_cleaner.state.ExtractionLedgerReader`.
 ExtractionLedgerProvider = Callable[[], Optional[dict]]
 
+def _iso(epoch: Optional[float]) -> Optional[str]:
+    """An epoch as ISO-8601 UTC (``2027-01-15T08:00:00Z``), or ``None``."""
+
+    if epoch is None:
+        return None
+    try:
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
 #: How an archive's latest recorded outcome reads when the ledger has no row for it.
 _OUTCOME_STATE = {DEFERRED_INCOMPLETE: "deferred", FAILED: "failed"}
 
@@ -72,13 +83,14 @@ class OperationsViewer:
     def logs_enabled(self) -> bool:
         return self._log_buffer is not None
 
-    def extraction_visible(self) -> bool:
+    def extraction_visible(self, *, read_ledger: bool = True) -> bool:
         """Extraction is listed when the feature is on, or when the ledger still holds
-        rows from when it was."""
+        rows from when it was. ``read_ledger=False`` (a request not authorized for the
+        report gate) never reads SQLite, so the nav cannot reveal whether history exists."""
 
         if self._extract_enabled:
             return True
-        if self._extraction_has_rows is None:
+        if self._extraction_has_rows is None or not read_ledger:
             return False
         try:
             return bool(self._extraction_has_rows())
@@ -206,10 +218,11 @@ class OperationsViewer:
             )
         for entry in merged.values():
             entry["state"] = self._archive_state(entry)
-        return sorted(
-            merged.values(),
-            key=lambda e: (-max(e["extracted_at"] or 0, e["claimed_at"] or 0, e["outcome_at"] or 0), e["archive_path"]),
-        )
+            stamps = [t for t in (entry["extracted_at"], entry["claimed_at"], entry["outcome_at"]) if t is not None]
+            entry["last_change"] = max(stamps) if stamps else None
+            for key in ("claimed_at", "extracted_at", "outcome_at", "last_change"):
+                entry[key + "_iso"] = _iso(entry[key])
+        return sorted(merged.values(), key=lambda e: (-(e["last_change"] or 0), e["archive_path"]))
 
     @staticmethod
     def _archive_state(entry: dict) -> str:
@@ -227,7 +240,9 @@ class OperationsViewer:
             "output_path": row.get("output_path"),
             "archive_path": row.get("archive_path"),
             "created_at": created,
+            "created_at_iso": _iso(created),
             "protect_until": until,
+            "protect_until_iso": _iso(until),
             "protected": until is not None and now < until,
         }
 
