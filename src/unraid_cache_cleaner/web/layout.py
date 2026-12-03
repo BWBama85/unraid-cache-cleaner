@@ -18,10 +18,11 @@ NavItems = Sequence[Tuple[str, str]]
 
 @dataclass(frozen=True)
 class NavState:
-    """What a nav predicate may consult: which optional surfaces this server serves."""
+    """What a nav predicate consults: ``services``, the object the server hangs its
+    attached surfaces on (``viewer``, ``rescan_service``, …), read by attribute — so a
+    page whose visibility depends on its own provider needs no change here."""
 
-    history: bool = False
-    rescan: bool = False
+    services: object
 
 
 @dataclass(frozen=True)
@@ -71,7 +72,8 @@ h2, th, .tile .l, .label { font-variant: all-small-caps; letter-spacing: .06em; 
 h2 { font-size: 1.15rem; font-weight: 600; margin: 2rem 0 .5rem; color: var(--muted); }
 .sub { color: var(--muted); margin: 0 0 1rem; font-size: .9rem; }
 .nav { margin: .1rem 0 1rem; font-size: .9rem; }
-.num, td.num, .tile .n { font-variant-numeric: tabular-nums; }
+/* After the font shorthand, which would reset it. */
+body, .num, td.num, .tile .n { font-variant-numeric: tabular-nums; }
 .totals { display: flex; flex-wrap: wrap; gap: .75rem; margin: 1rem 0 .5rem; }
 .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
   padding: .6rem .9rem; min-width: 9rem; }
@@ -95,10 +97,9 @@ td.fig { color: var(--accent); font-weight: 600; }
   font-weight: 600; border: 1px solid currentColor; }
 .tag.tracked { color: var(--ink); }
 .tag.bad { color: var(--bad); }
-.tag.unknown { color: var(--accent); }
+.tag.unknown, .tag.hash-unhashable { color: var(--muted); border-style: dashed; }
 .tag.keep, .tag.hash-confirmed { color: var(--ok); }
 .tag.hash-sample { color: var(--muted); }
-.tag.hash-unhashable { color: var(--accent); }
 .empty { background: var(--panel); border: 1px dashed var(--line); border-radius: 8px;
   padding: 1.5rem; color: var(--muted); }
 .warn, .err, .ok { background: var(--panel); border: 1px solid var(--line); border-left-width: 4px;
@@ -111,7 +112,7 @@ code.path { color: var(--muted); font-size: .8rem; }
 details.path { display: inline; }
 details.path summary { display: inline; cursor: pointer; list-style: none; }
 details.path summary::-webkit-details-marker { display: none; }
-details.path[open] summary { display: none; }
+details.path[open] > code.path { display: block; margin-top: .15rem; }
 .controls, .rescan { margin: 1rem 0; display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; }
 input[type="password"] { padding: .3rem .4rem; background: var(--bg); color: var(--ink);
   border: 1px solid var(--line); border-radius: 6px; }

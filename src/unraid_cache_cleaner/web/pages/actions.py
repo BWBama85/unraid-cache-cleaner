@@ -8,7 +8,7 @@ from ..components import _esc, _fmt_bytes, _path_html, _utc_stamp
 from ..layout import NavEntry, NavItems, _READONLY_FOOTER, _page
 
 PATH = "/actions"
-NAV = NavEntry("History", PATH, lambda state: state.history)
+NAV = NavEntry("History", PATH, lambda state: state.services.viewer.has_history)
 
 
 def _action_backend(action: object) -> str:

@@ -1,7 +1,7 @@
 """HTTP server: the route table, auth gates, CSP headers, and the reclaim/rescan POSTs.
 
 Adding a GET page is a page module (renderer + ``NAV`` entry) plus one entry in
-:data:`_GET_ROUTES` and, if it should appear in navigation, :data:`NAV_ENTRIES`.
+:data:`_GET_ROUTES`; giving that route a ``nav`` puts the page in the sidebar.
 """
 
 from __future__ import annotations
@@ -313,8 +313,7 @@ class _Handler(BaseHTTPRequestHandler):
         """The navigation visible on this server, filtered by each entry's predicate.
         Visibility only: routing and auth never consult it."""
 
-        state = NavState(history=self._viewer.has_history, rescan=self._rescan is not None)
-        return visible_nav(NAV_ENTRIES, state)
+        return visible_nav(NAV_ENTRIES, NavState(self.server))
 
     def _resolve(self, path: str) -> tuple:
         """Return ``(status, content_type, body_bytes)`` for a GET/HEAD route.
@@ -650,9 +649,13 @@ class _Handler(BaseHTTPRequestHandler):
         # honest "unlocking unavailable" state instead of a form that can never succeed.
         can_unlock = self._can_unlock()
         locked = (
-            render_history_locked_html(can_unlock=can_unlock, error=True, nav=self._nav())
+            render_history_locked_html(
+                can_unlock=can_unlock, error=True, nav=self._nav(), active=actions_page.PATH
+            )
             if next_path == "/actions"
-            else render_report_locked_html(can_unlock=can_unlock, error=True, nav=self._nav())
+            else render_report_locked_html(
+                can_unlock=can_unlock, error=True, nav=self._nav(), active=duplicates_page.PATH
+            )
         )
         self._write_html(HTTPStatus.FORBIDDEN, locked)
 
@@ -720,7 +723,9 @@ class _Handler(BaseHTTPRequestHandler):
         if not service.authorized(token=fields.get("token"), session=session):
             self._write_html(
                 HTTPStatus.FORBIDDEN,
-                render_report_locked_html(can_unlock=self._can_unlock(), error=True, nav=self._nav()),
+                render_report_locked_html(
+                    can_unlock=self._can_unlock(), error=True, nav=self._nav(), active=rescan_page.PATH
+                ),
             )
             return
         outcome = rescan.trigger()
@@ -733,8 +738,7 @@ class _Handler(BaseHTTPRequestHandler):
             set_cookie=self._session_cookie_header(service),
         )
 
-    @staticmethod
-    def _cross_origin_page() -> str:
+    def _cross_origin_page(self) -> str:
         return _page(
             "Reclaim refused",
             '<h1>Cross-origin request refused</h1>'
@@ -743,6 +747,7 @@ class _Handler(BaseHTTPRequestHandler):
             "proxy, set <code>WEB_ALLOWED_ORIGINS</code> to its external origin.</p>"
             '<p class="sub"><a href="/">&larr; Back to the report</a></p>',
             footer_note=_ACTION_FOOTER,
+            nav=self._nav(),
         )
 
     def _origin_ok(self, *, browser_path: bool) -> bool:

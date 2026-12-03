@@ -9,7 +9,9 @@ from ..components import _esc, _js_literal, _utc_stamp
 from ..layout import NavEntry, NavItems, _ACTION_FOOTER, _page
 
 PATH = "/actions/rescan"
-NAV = NavEntry("Regeneration", PATH, lambda state: state.rescan)
+NAV = NavEntry(
+    "Regeneration", PATH, lambda state: getattr(state.services, "rescan_service", None) is not None
+)
 
 #: How often (seconds) the no-JS rescan status page auto-refreshes while a regeneration
 #: is running, so an operator sees it finish without clicking. Dropped once idle.

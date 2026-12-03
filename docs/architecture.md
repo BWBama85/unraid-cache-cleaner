@@ -112,7 +112,7 @@ A package (#115), so a new page is a module plus one route-table entry:
 
 Adding a page is a page module plus one `_GET_ROUTES` entry whose `nav` is the module's
 `NAV`. Each `NAV` entry carries an enabled-predicate over `NavState` (is the history
-store wired? is a rescan service attached?); the server filters the registry per request
+store wired? is a rescan service attached? — read from the server's attached services); the server filters the registry per request
 and passes the visible entries to the renderer, which marks its own path
 `aria-current="page"`. Nav visibility never decides routing or auth — a hidden page's
 route still answers exactly as before. The package `__init__` re-exports the public
@@ -291,7 +291,7 @@ The service fails closed:
 This version focuses on safe orphan cleanup for qBittorrent download/cache paths. It ships a web viewer for the Plex duplicate report (`web/`) and an opt-in, fail-closed action layer to reclaim duplicates from the browser (`web_actions.py`, `WEB_ENABLE_ACTIONS=true`), but does not yet:
 
 - subscribe to qBittorrent push events
-- regenerate the report or trigger a Plex rescan from the web UI (it serves the on-disk snapshot)
+- trigger a Plex *library* rescan from the web UI (the authorized `Regenerate report` action rebuilds this tool's duplicate report, not Plex's library)
 - offer an undo/quarantine for a completed delete (a read-only action-history UI exists at `/actions`, backed by the audited `web-reclaim:*` rows, but a delete is not reversible)
 - publish metrics
 

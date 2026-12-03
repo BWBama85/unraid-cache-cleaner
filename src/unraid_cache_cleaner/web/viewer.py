@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Callable, List, Optional
 
 from .layout import NavItems, NavState, _page, visible_nav
@@ -124,7 +125,8 @@ class DuplicateReportViewer:
             return nav
         from .server import NAV_ENTRIES  # deferred: server imports this module
 
-        return visible_nav(NAV_ENTRIES, NavState(history=self.has_history, rescan=self._rescan_enabled))
+        services = SimpleNamespace(viewer=self, rescan_service=self if self._rescan_enabled else None)
+        return visible_nav(NAV_ENTRIES, NavState(services))
 
     def render_html(
         self, *, script_nonce: Optional[str] = None, nav: Optional[NavItems] = None

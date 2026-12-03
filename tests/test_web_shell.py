@@ -172,6 +172,22 @@ class NavShellTests(unittest.TestCase):
                     self.assertEqual(status, 403)
                     self.assertEqual(_active(body.decode("utf-8")), [active])
 
+    def test_post_refusals_keep_the_server_nav_and_active_page(self) -> None:
+        form = {"Content-Type": "application/x-www-form-urlencoded"}
+        with self._full_server() as base:
+            cases = {
+                "history unlock, wrong token": (wa._post(base + "/actions/unlock", b"next=/actions&token=bad", form), "/actions"),
+                "report unlock, wrong token": (wa._post(base + "/actions/unlock", b"next=/&token=bad", form), "/"),
+                "rescan form, wrong token": (wa._post(base + "/actions/rescan", b"token=bad", form), "/actions/rescan"),
+            }
+            cross = wa._post(base + "/actions/preview", b"", {**form, "Origin": "http://evil.example"})
+        for name, ((status, body), active) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(status, 403)
+                self.assertEqual(_active(body.decode("utf-8")), [active])
+        self.assertEqual(cross[0], 403)
+        self.assertEqual([href for href, _ in _nav_links(cross[1].decode("utf-8"))], ["/", "/actions", "/actions/rescan"])
+
     def test_direct_viewer_calls_derive_nav_from_their_own_wiring(self) -> None:
         viewer = DuplicateReportViewer(lambda: None, action_history=lambda: [], rescan_enabled=True)
         expected = ["/", "/actions", "/actions/rescan"]
@@ -243,6 +259,9 @@ class ByteFormatTests(unittest.TestCase):
         self.assertIn("<details", html)
         self.assertIn("&hellip;", html)
         self.assertIn(f'<code class="path">{long_path}</code></details>', html)
+        # The summary stays rendered when open, so it remains the collapse control.
+        from unraid_cache_cleaner.web.layout import _STYLE
+        self.assertNotIn("[open] summary { display: none", _STYLE)
 
     def test_non_numeric_is_question_mark(self) -> None:
         for value in (None, "abc", float("nan"), float("inf")):
