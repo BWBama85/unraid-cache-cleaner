@@ -100,12 +100,10 @@ if command -v gh >/dev/null 2>&1; then
   rm -f "$gh_err" 2>/dev/null || true
 fi
 
-# NOTE: we intentionally do NOT defer to precommit-gate when src/ or tests/ have
-# uncommitted changes. precommit-gate exits 0 when those changes are green, so
-# deferring here would let a no-PR run STOP with green-but-uncommitted code —
-# exactly the continuation invariant this hook exists to enforce. When the gates
-# are red, precommit-gate blocks too; two block messages is fine (both are true:
-# fix the gates AND keep going to a PR).
+# NOTE: uncommitted changes in src/ or tests/ never let a no-PR run stop, green or
+# red — stopping with uncommitted code is exactly the continuation invariant this
+# hook exists to enforce. Whether the suite is green is the project check's job
+# (the Check line in AGENTS.md), not this hook's.
 
 # Workflow invariant unmet — the run hasn't opened a PR and isn't blocked.
 emit_resume_hint() {

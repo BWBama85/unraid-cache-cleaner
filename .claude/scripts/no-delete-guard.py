@@ -26,13 +26,13 @@ Fails closed. Refuses when
   * a command writes to a guard file (.claude/settings.json, .claude/settings.local.json,
     .claude/scripts/no-delete-guard.py, tests/test_no_delete_guard.py) by redirect, a writing
     command (tee, cp, mv, sed -i, chmod, git checkout, ...) or Python file APIs.
-Scripts under the trusted roots (~/.claude/scripts and <project>/.claude/scripts, or
-NO_DELETE_GUARD_TRUSTED_ROOTS in the hook's environment) get only the remote check; a script is
-trusted when its invoked path or its real path is inside a root. A client name followed by :// counts
-as remote (it is docker's and git's ssh transport) except in two shapes that can never be one: a
-case pattern (a globbed URL ending in ")") and a ${var#...}/${var%...} prefix or suffix strip. The
-interpreter that runs a script
-decides how it is checked, not its file name. Heredoc bodies are checked only when fed to a shell or
+Scripts under the trusted roots (~/.claude/scripts, the baseline workflow's ~/.claude/baseline/bin
+and <project>/.claude/scripts, or NO_DELETE_GUARD_TRUSTED_ROOTS in the hook's environment) get only
+the remote check; a script is trusted when its invoked path or its real path is inside a root. A
+client name followed by :// counts as remote (it is docker's and git's transport) except in two
+shapes that can never be one: a case pattern (a globbed URL ending in ")") and a ${var#...}/${var%...}
+prefix or suffix strip. The interpreter that runs a script decides how it is checked, not its file
+name. Heredoc bodies are checked only when fed to a shell or
 Python (or written to a .sh/.py file); other bodies are data.
 The project is CLAUDE_PROJECT_DIR, else the payload's cwd; scripts resolve against the payload's
 cwd, else the working directory.

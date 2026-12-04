@@ -302,6 +302,22 @@ class GuardDecisionTests(unittest.TestCase):
                 with self.subTest(script=str(script)):
                     self.assertEqual(decide("bash %s" % script, env=env), expected)
 
+    def test_baseline_tool_is_a_default_trusted_root(self) -> None:
+        with tempfile.TemporaryDirectory() as fake_home:
+            tool_dir = Path(fake_home, ".claude", "baseline", "bin")
+            other_dir = Path(fake_home, ".claude", "other")
+            tool_dir.mkdir(parents=True)
+            other_dir.mkdir(parents=True)
+            local_cleanup = '#!/usr/bin/env bash\ndir="$1"\nrm -f "$dir/failed"\n'
+            for path, body in ((tool_dir / "baseline", local_cleanup), (tool_dir / "remote", REMOTE_DELETE),
+                               (other_dir / "baseline", local_cleanup)):
+                path.write_text(body)
+                path.chmod(0o755)
+            env = {"HOME": fake_home}
+            self.assertEqual(decide("~/.claude/baseline/bin/baseline ready", env=env), "allow")
+            self.assertEqual(decide("bash ~/.claude/baseline/bin/remote", env=env), "deny")
+            self.assertEqual(decide("~/.claude/other/baseline ready", env=env), "deny")
+
     def test_symlinked_folders_inside_a_trusted_root_stay_trusted(self) -> None:
         with tempfile.TemporaryDirectory() as trusted, tempfile.TemporaryDirectory() as real:
             Path(real, "helper.sh").write_text('tmp="$1"\nrm -f "$tmp" 2>/dev/null\n')
