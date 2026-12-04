@@ -437,6 +437,8 @@ The application default is `127.0.0.1:8080`. The included Unraid template and `.
 
 Alternatively, set `WEB_ENABLED=true` and the long-running `service` command starts the web server on a background thread. A web bind failure is logged but does not stop cleanup. The standalone `web` command ignores `WEB_ENABLED` and always starts the listener.
 
+Every page shares one shell: a sidebar (a top bar on narrow screens) linking the pages this server actually serves — **Duplicates** always, **History** when the audit store is wired, **Regeneration** when the browser rescan is available. Sizes render in the largest binary unit that fits (whole bytes below 1 KiB, then `KiB`/`MiB`/`GiB`/`TiB` with one decimal), so a 52,428,800-byte reclaim reads `50.0 MiB`, not `0.0 GiB`; the JSON API always carries raw byte counts. The report leads with at most three headline tiles (reclaimable first) and collapses the content-hash counters into one line.
+
 Core routes are:
 
 | Route | Methods | Purpose |

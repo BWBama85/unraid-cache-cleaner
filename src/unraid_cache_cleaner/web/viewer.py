@@ -1,0 +1,222 @@
+"""Report and history providers plus the viewer that renders them per request."""
+
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Callable, List, Optional
+
+from .layout import NavItems, NavState, _page, visible_nav
+from .pages.actions import render_actions_html
+from .pages.duplicates import render_report_html
+
+LOGGER = logging.getLogger(__name__)
+
+#: A provider returns the parsed report payload dict, or ``None`` when no usable
+#: report exists yet (missing file, unreadable, malformed, or not an object).
+ReportProvider = Callable[[], Optional[dict]]
+
+#: A provider returns the recent web-reclaim audit rows (newest first), or ``None``
+#: when no audit store is available (a missing/legacy DB). Backs the read-only
+#: ``/actions`` history viewer (#62); shaped to accept ``state.WebActionHistoryReader``.
+ActionHistoryProvider = Callable[[], Optional[List[dict]]]
+
+
+def file_report_provider(path: Path) -> ReportProvider:
+    """A provider that reads and parses the on-disk report at ``path``.
+
+    Returns ``None`` — an empty-state signal, never an exception — when the file
+    is missing, unreadable, not valid JSON (e.g. a reader that raced a
+    non-atomic writer, though :meth:`PlexDuplicateReporter.write_report` now
+    writes atomically), or not a JSON object.
+
+    Parses lazily: the result is memoized against the file's ``(mtime, size)`` so
+    a page refresh or a polling ``/api/report`` client does not re-read and
+    re-parse an unchanged report (which can be large) on every request; the
+    atomic writer bumps ``mtime`` on publish, so a fresh report is picked up on
+    the next request.
+    """
+
+    cache: dict = {}  # {"entry": ((mtime, size), Optional[dict])}
+
+    def provide() -> Optional[dict]:
+        try:
+            stat = path.stat()
+            key = (stat.st_mtime_ns, stat.st_size)
+        except (FileNotFoundError, IsADirectoryError, PermissionError, OSError):
+            return None
+        # The (key, value) pair is stored and read as ONE tuple assignment, so a
+        # reader that races the writer (the viewer and the action layer share this
+        # provider across threads) can never observe a new key paired with the old
+        # value — it sees either the whole old snapshot or the whole new one.
+        entry = cache.get("entry")
+        if entry is not None and entry[0] == key:
+            return entry[1]
+
+        value = _read_report(path)
+        cache["entry"] = (key, value)
+        return value
+
+    return provide
+
+
+def _read_report(path: Path) -> Optional[dict]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (FileNotFoundError, IsADirectoryError, PermissionError, OSError):
+        return None
+    try:
+        data = json.loads(text)
+    except (json.JSONDecodeError, ValueError, UnicodeDecodeError):
+        LOGGER.warning(
+            "Plex duplicate report at %s is not valid JSON; showing empty state", path
+        )
+        return None
+    if not isinstance(data, dict):
+        LOGGER.warning(
+            "Plex duplicate report at %s is not a JSON object; showing empty state", path
+        )
+        return None
+    return data
+
+
+class DuplicateReportViewer:
+    """Renders the current report payload as HTML or a JSON API response.
+
+    Holds only its :data:`ReportProvider`, so it constructs no service clients and
+    is trivially unit-testable with an injected fake provider.
+    """
+
+    def __init__(
+        self,
+        provider: ReportProvider,
+        *,
+        actions_enabled: bool = False,
+        rescan_enabled: bool = False,
+        action_history: Optional[ActionHistoryProvider] = None,
+    ) -> None:
+        self._provider = provider
+        # When True the page renders the no-JS reclaim form (checkboxes + a token
+        # field). Off for the plain read-only viewer, so the form and its relaxed
+        # ``form-action`` CSP never appear unless an operator opted into actions.
+        self._actions_enabled = actions_enabled
+        # When True the page renders the "Regenerate report" control (#77); set only
+        # when a rescan service is attached (actions on and Plex configured).
+        self._rescan_enabled = rescan_enabled
+        # Optional read-only audit history (#62). When wired, ``/actions`` and
+        # ``/api/actions`` surface the recent web-reclaim rows and the report page
+        # links to them. ``None`` (the plain viewer) leaves those routes an empty,
+        # "unavailable" state — they never construct a store themselves.
+        self._action_history = action_history
+
+    @property
+    def has_history(self) -> bool:
+        """Whether an audit-history provider is wired (the History nav predicate)."""
+
+        return self._action_history is not None
+
+    def _default_nav(self, nav: Optional[NavItems]) -> NavItems:
+        """``nav`` as given, or — for a direct call without one — the registry filtered
+        by what this viewer itself knows (history wired, rescan enabled)."""
+
+        if nav is not None:
+            return nav
+        from .server import NAV_ENTRIES  # deferred: server imports this module
+
+        services = SimpleNamespace(viewer=self, rescan_service=self if self._rescan_enabled else None)
+        return visible_nav(NAV_ENTRIES, NavState(services))
+
+    def render_html(
+        self, *, script_nonce: Optional[str] = None, nav: Optional[NavItems] = None
+    ) -> str:
+        """Render the current report, degrading a corrupt one to the empty state.
+
+        The provider only guarantees the payload is a JSON object; a report whose
+        *nested* shape is wrong (a hand-edited or schema-drifted file where, say,
+        ``groups`` is not a list of dicts) would raise inside the renderer. Catch
+        that here so the documented "malformed report → empty-state page, never a
+        500" guarantee holds for structural corruption, not just a bad top level.
+
+        ``script_nonce`` (#80), when supplied, admits the optional inline reclaim-form
+        enhancement script under a matching ``script-src 'nonce-…'`` — see
+        :func:`render_report_html`.
+        """
+
+        nav = self._default_nav(nav)
+        try:
+            return render_report_html(
+                self._provider(),
+                actions_enabled=self._actions_enabled,
+                nav=nav,
+                show_rescan=self._rescan_enabled,
+                script_nonce=script_nonce,
+            )
+        except Exception:  # noqa: BLE001 — any structural corruption degrades gracefully
+            LOGGER.warning("rendering the duplicate report failed; showing empty state", exc_info=True)
+            return render_report_html(
+                None,
+                actions_enabled=self._actions_enabled,
+                nav=nav,
+                show_rescan=self._rescan_enabled,
+                script_nonce=script_nonce,
+            )
+
+    def report_api(self) -> dict:
+        """The JSON API contract: a stable wrapper around the report snapshot.
+
+        Wrapping (rather than serving the on-disk bytes verbatim) keeps the API
+        contract independent of the on-disk file and lets a polling client read a
+        steady ``200`` with ``available: false`` before the first report exists.
+        A provider failure degrades to ``available: false`` rather than raising.
+        """
+
+        try:
+            payload = self._provider()
+        except Exception:  # noqa: BLE001
+            LOGGER.warning("reading the duplicate report failed; reporting unavailable", exc_info=True)
+            payload = None
+        return {"available": payload is not None, "report": payload}
+
+    def _read_action_history(self) -> Optional[List[dict]]:
+        """The recent web-reclaim audit rows, or ``None`` when no store is wired or a
+        read failed. A read failure degrades to "unavailable" rather than raising, so
+        a page load never 500s on a locked/absent DB."""
+
+        if self._action_history is None:
+            return None
+        try:
+            return self._action_history()
+        except Exception:  # noqa: BLE001 — a broken/locked store degrades to unavailable
+            LOGGER.warning("reading the reclaim action history failed; showing unavailable", exc_info=True)
+            return None
+
+    def actions_api(self) -> dict:
+        """The JSON contract for ``/api/actions``: ``{available, actions:[...]}``.
+
+        ``available`` is ``False`` when no audit store is wired or the DB is
+        missing/legacy; a readable-but-empty store is ``available: true`` with an
+        empty list."""
+
+        rows = self._read_action_history()
+        return {"available": rows is not None, "actions": rows or []}
+
+    def render_actions_html(self, *, nav: Optional[NavItems] = None) -> str:
+        """Render the read-only action-history page, degrading to an empty/unavailable
+        state rather than raising on a broken store."""
+
+        nav = self._default_nav(nav)
+        try:
+            return render_actions_html(self._read_action_history(), nav=nav)
+        except Exception:  # noqa: BLE001 — structural surprise degrades gracefully
+            LOGGER.warning("rendering the action history failed; showing empty state", exc_info=True)
+            return render_actions_html(None, nav=nav)
+
+    @staticmethod
+    def render_not_found(*, nav: Optional[NavItems] = None) -> str:
+        return _page(
+            "Not found",
+            "<h1>404</h1><p>No such page. Try <a href=\"/\">the report</a>.</p>",
+            nav=nav,
+        )
