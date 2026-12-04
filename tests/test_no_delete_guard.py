@@ -333,6 +333,7 @@ class GuardDecisionTests(unittest.TestCase):
             script = Path(trusted, "slug.sh")
             script.write_text('case "$u" in\n  ssh://git@*/*/*) s="${u#ssh://git@}" ;;\n'
                               '  https://*|ssh://*|git+ssh://*) t="${u%ssh://*}" ;;\nesac\n'
+                              'case "$u" in ssh://*) a=1 ;; (sftp://*|git+ssh://*) a=2 ;;& *) a=3 ;; esac\n'
                               'rm -f "$tmp"\nmv "$a" "$b"\nprintf x > "$out"\n')
             env = {"NO_DELETE_GUARD_TRUSTED_ROOTS": trusted}
             self.assertEqual(decide('bash "%s"' % script, env=env), "allow")
@@ -350,6 +351,13 @@ class GuardDecisionTests(unittest.TestCase):
             "curl scp://%s/mnt/user/x -Q 'rm /mnt/user/y'" % HOST,
             "/tmp/claude/ssh: %s 'mv /mnt/user/a /mnt/user/b'" % HOST,
             "/tmp/claude/ssh: %s 'printf x > /mnt/user/f'" % HOST,
+            # A globbed URL that a ")" closes is a case pattern only at the start of a clause.
+            "x=$(git ls-remote --upload-pack='truncate -s0 /mnt/user/x; git-upload-pack' ssh://%s/r\\*)" % HOST,
+            "(git push --receive-pack='mv /mnt/user/a.mkv /mnt/user/b.mkv' ssh://%s/r\\?)" % HOST,
+            "DOCKER_HOST=$(printf %%.24s ssh://%s\\*) docker image prune -af" % HOST,
+            "DOCKER_HOST=$(printf %%s \\\nssh://%s/*) docker image prune -af" % HOST,
+            "case x in a) docker -H ssh://%s/* image prune -af ;; esac" % HOST,
+            "case x in a) git push --receive-pack='rm -rf /mnt/user/x' ssh://%s/r*) ;; esac" % HOST,
         ):
             with self.subTest(command=command):
                 self.assertEqual(decide(command), "deny")

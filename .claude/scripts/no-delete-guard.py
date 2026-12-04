@@ -30,8 +30,8 @@ Scripts under the trusted roots (~/.claude/scripts, the baseline workflow's ~/.c
 and <project>/.claude/scripts, or NO_DELETE_GUARD_TRUSTED_ROOTS in the hook's environment) get only
 the remote check; a script is trusted when its invoked path or its real path is inside a root. A
 client name followed by :// counts as remote (it is docker's and git's transport) except in two
-shapes that can never be one: a case pattern (a globbed URL ending in ")") and a ${var#...}/${var%...}
-prefix or suffix strip. The interpreter that runs a script decides how it is checked, not its file
+shapes that can never be one: a case pattern (a globbed URL that is a whole pattern alternative at the
+start of a case clause, see CASE_CLAUSE_START) and a ${var#...}/${var%...} prefix or suffix strip. The interpreter that runs a script decides how it is checked, not its file
 name. Heredoc bodies are checked only when fed to a shell or
 Python (or written to a .sh/.py file); other bodies are data.
 The project is CLAUDE_PROJECT_DIR, else the payload's cwd; scripts resolve against the payload's
@@ -81,7 +81,13 @@ PY_WRITE = re.compile(r"\bopen\s*\([^)]*['\"][rbt]*[wax+][rbt+]*['\"]|\.write_(?
                       r"|\bos\.(?:truncate|ftruncate|open|write)\s*\("
                       r"|\bos\.(?:replace|rename|chmod)\s*\(|\bshutil\.(?:copy\w*|move)\s*\(")
 PROTECTED = re.compile(r"(?:\.claude/(?:settings(?:\.local)?\.json|scripts/no-delete-guard\.py)|tests/test_no_delete_guard\.py)(?![\w.-])")
-REMOTE = re.compile(r"(?<![\w.#%-])(?:[\w.~/-]*/)?(?:ssh|scp|sftp)(?![\w./-])(?!://[^\s;&()'\"]*[*?][^\s;&()'\"]*\))|\brsync\b[^\n;|&]*\s['\"]?(?:\[[0-9A-Fa-f:.%]+\]|[\w.@-]+):|\brsync://")
+REMOTE = re.compile(r"(?<![\w.#%-])(?:[\w.~/-]*/)?(?:ssh|scp|sftp)(?![\w./-])|\brsync\b[^\n;|&]*\s['\"]?(?:\[[0-9A-Fa-f:.%]+\]|[\w.@-]+):|\brsync://")
+# A client URL is a case pattern only when it is a whole pattern alternative: it starts the clause
+# (line start, after ;; / ;& / ;;&, or after "case WORD in"), optionally after "(" and earlier
+# alternatives, and runs as one globbed word straight to the ")" that ends the pattern list.
+CASE_URL = re.compile(r"://[^\s;&()|'\"`$<>]*[*?][^\s;&()|'\"`$<>]*(?:\s*\|\s*[^\s;&()|'\"`$<>]+)*\s*\)")
+CASE_CLAUSE_START = re.compile(r"(?:\A|;;&?|;&)[ \t]*(?:case[ \t]+[^\s;&|()]+[ \t]+in[ \t]+)?\(?[ \t]*"
+                               r"(?:[^\s;&|()'\"`$<>]+[ \t]*\|[ \t]*)*(?:[A-Za-z][\w.-]*\+)?\Z")
 REMOTE_RULES = (
     ("delete command", re.compile(DELETE_WORD + r"|(?<![\w.-])truncate(?![\w.-])")),
     ("find -delete", re.compile(r"(?<![\w-])-delete(?![\w-])")),
@@ -699,11 +705,23 @@ def ansi_c_value(body: str) -> str:
         return body
 
 
+def reaches_remote(text: str) -> bool:
+    text = re.sub(r"\\\r?\n", " ", text)
+    for m in REMOTE.finditer(text):
+        if CASE_URL.match(text, m.end()):
+            line = text[text.rfind("\n", 0, m.start()) + 1:m.start()]
+            clause = re.split(r";;&?|;&", line)[-1] if re.search(r";;|;&", line) else line
+            if CASE_CLAUSE_START.match(clause):
+                continue
+        return True
+    return False
+
+
 def remote_problems(text: str) -> list[str]:
     unquoted = re.sub(r"\$(?:''|\"\")", "", text)
     ansi = re.sub(r"\$'((?:[^'\\]|\\.)*)'", lambda m: ansi_c_value(m.group(1)), unquoted)
     variants = [text, unquoted, ansi, re.sub(r"[\"'\\]", "", ansi)]
-    if not any(REMOTE.search(v) for v in variants):
+    if not any(reaches_remote(v) for v in variants):
         return []
     problems = []
     for label, pattern in REMOTE_RULES:
