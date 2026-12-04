@@ -20,13 +20,6 @@
 				"hooks": [
 					{
 						"type": "command",
-						"command": ".claude/scripts/precommit-gate.sh",
-						"args": [],
-						"timeout": 120,
-						"statusMessage": "Running compileall + unittest gate"
-					},
-					{
-						"type": "command",
 						"command": ".claude/scripts/implement-issue-gate.sh",
 						"args": [],
 						"timeout": 30,

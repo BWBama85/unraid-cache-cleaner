@@ -381,7 +381,6 @@ Done.
 - **`/code-review` unavailable:** fall back to `/simplify` and file a follow-up to bump the toolchain.
 - **Tests won't go green after the 3-attempt escape clause:** write `implement-issue-blocked.json`, stop, report what's failing. Do not push red.
 - **Hook fails on commit:** fix the root cause, new commit (never `--amend` published work, never `--no-verify`).
-- **`precommit-gate.sh` keeps blocking:** fix the underlying test/compile failure.
 - **`implement-issue-gate.sh` keeps blocking:** you're trying to end before the PR is open — open it, or write `implement-issue-blocked.json` with a real reason.
 - **Branch already exists on remote:** write the blocked marker, stop, ask — do not force-push.
 - **Bot reviews not handled in-turn:** by design — emit the `/resolve-pr-threads <PR#>` resume hint and exit.
