@@ -19,7 +19,7 @@
 - Never test a flag by equality: match single-letter clusters by their letters (-lc, -Bc) and long options by prefix; add a combined-form case for every flag the code branches on.
 - Cover every redirect spelling when detecting writes or inputs: attached to the word, with a descriptor number, with `&`, appending, force-clobber, and before the command word; one test per spelling.
 - Check an operand as the shell will expand it: reject `..` anywhere, brace expansion and anything after a glob character, and follow symlinks before matching; one test per expansion form.
-- Prove a value safe from the statements that run before it: every binding form (assignment, printf -v, read, mapfile, for, eval) rebinds, and a conditional or grouped assignment is unproven.
-- Protect a file against every write path (redirects, cp/mv/tee, in-place editors, chmod, git restores, Python file, descriptor and truncation APIs), matched after normalising and resolving the path.
+- Prove a value safe from the statements that run before it: every binding form (assignment, printf -v, read, mapfile, for, eval) rebinds, and a conditional or grouped assignment is unproven; add a case per binding form.
+- Protect a file against every write path (redirects, cp/mv/tee, in-place editors, chmod, git restores, Python file, descriptor and truncation APIs), matched after normalising and resolving the path; add a case per write path.
 - Evaluate an expression to its runtime value (concatenated literals, escapes, aliased imports) before validating it, and refuse what will not evaluate.
 <!-- baseline:end -->
