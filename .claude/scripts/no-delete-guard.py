@@ -110,7 +110,8 @@ class Context:
         self.cwd = cwd
         self.state_roots = both_forms([os.path.join(self.project, ".claude", "state")])
         trusted = os.environ.get("NO_DELETE_GUARD_TRUSTED_ROOTS")
-        defaults = [os.path.expanduser("~/.claude/scripts"), os.path.join(self.project, ".claude", "scripts")]
+        defaults = [os.path.expanduser("~/.claude/scripts"), os.path.expanduser("~/.claude/baseline/bin"),
+                    os.path.join(self.project, ".claude", "scripts")]
         roots = trusted.split(os.pathsep) if trusted else defaults
         self.trusted_roots = both_forms([os.path.abspath(r) for r in roots if r])
 
