@@ -329,7 +329,7 @@ Keep `/config` on durable storage. It contains:
 - `hash-cache.sqlite3` (the default `HASH_CACHE_PATH`) when `HASH_MODE` is `partial` or `full` and `HASH_CACHE=true`; and
 - the duplicate-report regeneration lock sidecar.
 
-Losing `/config` resets the orphan observation history, extraction idempotency records, action history, reports, and hash cache. It does **not** preserve container environment variables, mounts, network settings, command, or port mappings; keep those in the Unraid container definition or your Docker configuration. For a consistent backup, stop the container and copy the whole `/config` directory, including SQLite sidecars.
+Losing `/config` resets the orphan observation history, extraction idempotency records, action history, reports, and hash cache. It does **not** preserve container environment variables, mounts, network settings, command, or port mappings; keep those in the Unraid container definition or your Docker configuration. For a consistent backup, stop the container and copy the whole `/config` directory, including SQLite sidecars. `/config` is the default layout; if you moved any of these with `STATE_DB_PATH`, `REPORT_PATH`, `PLEX_DUPLICATE_REPORT_PATH` or `HASH_CACHE_PATH` (as the source-install example does), back up those paths too, with their SQLite sidecars, after stopping every process that writes them.
 
 ## Plex Duplicate Report
 
@@ -399,7 +399,7 @@ SONARR_URL=http://192.168.1.10:8989
 SONARR_API_KEY=...
 ```
 
-Each configured integration annotates physical copies and records the relevant `*arr` file ID that web reclaim deletes by. Before deleting, reclaim re-reads that ID and checks the live file's basename and size, not its full path or library item, so after restoring or reorganizing a library or its database, check the live ID's full path before confirming. An unreachable service adds a warning and leaves that library's associations `unknown` rather than failing the Plex report.
+Each configured integration annotates physical copies and records the relevant `*arr` file ID that web reclaim deletes by. Before deleting, reclaim re-reads that ID and requires the live file's basename to match; it compares sizes only when both the report and the live record give a positive size, and never the full path or library item, so after restoring or reorganizing a library or its database, check the live ID's full path before confirming. An unreachable service adds a warning and leaves that library's associations `unknown` rather than failing the Plex report.
 
 | Association | Meaning | Web-action treatment |
 | --- | --- | --- |
@@ -796,7 +796,7 @@ These scripts are diagnostic aids, not a substitute for reviewing the full repor
 
 ### Upgrades, backups, and rollback
 
-- Back up the entire `/config` directory with the container stopped before a major upgrade or downgrade.
+- Back up the entire `/config` directory with the container stopped before a major upgrade or downgrade, plus any state, report or cache path you moved outside it (see [Persistent data](#persistent-data)).
 - On Unraid, use the Docker update flow to pull and recreate the image. Refreshing the XML template does not automatically add newly introduced optional variables to an already-saved container; add desired opt-ins in **Edit Container**.
 - With Docker/Compose, pull the chosen image and recreate the container while preserving the same mounts and environment configuration.
 - Pin a release tag for predictable upgrades or a digest for strict reproducibility. To roll back, recreate with the previous tag/digest and the same `/config`; retain the pre-upgrade backup in case an older version cannot interpret newer state.
