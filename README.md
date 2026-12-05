@@ -232,7 +232,7 @@ Configuration is environment-variable-only. The table lists the Python runtime d
 | `EXTRACT_ENABLED` | `false` | Enable [RAR extraction](#rar-extraction) in the `scan`/`service` cycle and the `extract` subcommand (opt-in; extraction mutates) |
 | `EXTRACT_TOOL` | `unar` | Archive binary name or full path (`lsar` is derived from it for the integrity test) |
 | `EXTRACT_OWNER` | empty | Numeric `uid:gid` for a best-effort chown of extracted files (Unraid = `99:100`); empty skips chown |
-| `EXTRACT_MIN_AGE_SECONDS` | `300` | Skip archives whose newest volume is younger than this (settle guard against still-downloading files) |
+| `EXTRACT_MIN_AGE_SECONDS` | `300` | Skip archives whose newest discovered volume is younger than this (settle guard against still-downloading files). Only volumes archive discovery sees count, so a volume hidden by `EXCLUDED_GLOBS` is not checked though `unar` still reads it: leave every volume visible, or exclude the first volume to skip the whole set |
 | `EXTRACT_PROTECT_SECONDS` | `86400` | Keep recorded extracted output undeletable for at most this long after extraction, so *arr can import it before normal orphan cleanup resumes. A replacement archive at the same path that extracts successfully supersedes the earlier output records |
 
 ### Plex and hashing variables
@@ -280,7 +280,7 @@ Configuration is environment-variable-only. The table lists the Python runtime d
 | `WEB_ACTION_REPORT_AUTH` | `false` | Require the reclaim credential to view `/`, `/index.html`, and `/api/report`, which expose media paths and sizes. The API accepts the token header or unlock cookie; the HTML view uses the cookie and offers a no-JavaScript unlock form. Requires actions plus a configured token or fails closed. Independent of history auth |
 | `WEB_ACTION_INLINE_SCRIPT` | `false` | Enable nonce-authorized progressive enhancements: select-all/live totals and live rescan-status polling. All flows retain a no-JavaScript fallback |
 
-> **Note:** the cleanup cycle itself ignores `PLEX_*`, `RADARR_*`, and `SONARR_*`. They drive the [Plex report](#plex-duplicate-report), its optional [association layer](#radarr-and-sonarr-association), and browser rescan/reclaim. Leave them empty for a cleanup-only deployment. Each `*arr` integration is enabled only when both its URL and API key are set.
+> **Note:** the cleanup cycle itself ignores `PLEX_*`, `RADARR_*`, and `SONARR_*`. They drive the [Plex report](#plex-duplicate-report), its optional [association layer](#radarr-and-sonarr-association), and browser rescan/reclaim. Leave them unset for a cleanup-only deployment. URLs and credentials may be empty, but a boolean such as `PLEX_VERIFY_TLS`, `RADARR_VERIFY_TLS` or `SONARR_VERIFY_TLS` that is set must hold a valid value (an empty one stops the process at startup), even when that integration is unused. Each `*arr` integration is enabled only when both its URL and API key are set.
 
 If `WATCH_PATHS` is empty, the service falls back to qBittorrent's default save path plus any `save_path` values currently used by torrents. In practice, explicitly setting `WATCH_PATHS` is better on Unraid.
 
