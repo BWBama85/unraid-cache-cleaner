@@ -101,7 +101,7 @@ If scripts, logs, or unrelated data also live under the watch root, add them to 
 
 ### 3. Start in dry-run mode
 
-Start the container. Its default command is `service`: it scans immediately and then repeats every `POLL_INTERVAL_SECONDS` (five minutes by default).
+Start the container. Its default command is `service`: it starts its first scan immediately, and after each cycle finishes or fails it waits `POLL_INTERVAL_SECONDS` (five minutes by default) before starting the next, so a long cycle pushes the next one back.
 
 Review both the container log and the latest structured report:
 
@@ -314,7 +314,7 @@ Configuration:    WEB_MEDIA_PATH_MAP=/media:/library
 
 Mount the cleaner's media path read-only for hashing. Change it to read/write only if you intentionally enable filesystem reclaims. Tracked copies are reclaimed through Radarr/Sonarr and do not require a direct media mount.
 
-The published image currently runs as the container's default root user and does not implement `PUID`/`PGID` variables. `EXTRACT_OWNER` is only a best-effort ownership change for the files identified as extraction outputs and the directories that appeared during extraction; it does not change the process user. Outputs are found by comparing the whole archive destination before and after, so a new directory or a new or changed file that another program (qBittorrent, say) wrote there meanwhile can be chowned too, and an existing file the archive overwrote is included. Extract into a destination nothing else writes to while `EXTRACT_OWNER` is set on a shared download tree.
+The published image currently runs as the container's default root user and does not implement `PUID`/`PGID` variables. `EXTRACT_OWNER` is only a best-effort ownership change for the files identified as extraction outputs and the directories that appeared during extraction; it does not change the process user. Outputs are found by comparing the whole archive destination before and after, so a new directory or a new or changed file that another program (qBittorrent, say) wrote there meanwhile can be chowned too, and an existing file the archive overwrote is included when the member list names it or its size or mtime changed (if the member list cannot be read and an overwrite keeps both, it is missed). Extract into a destination nothing else writes to while `EXTRACT_OWNER` is set on a shared download tree.
 
 ### Persistent data
 
@@ -407,7 +407,7 @@ Each configured integration annotates physical copies and records the relevant `
 The movie and episode joins are intentionally different:
 
 - **Radarr movies:** Plex TMDB IDs anchor the movie match; a copy whose basename matches the tracked file unambiguously is `tracked`, while other copies in that confidently matched movie can be `untracked`.
-- **Sonarr episodes:** matching is by tracked filename across Sonarr's whole library rather than one series. A filename Sonarr tracks in several series is ambiguous and not matched, but if Sonarr tracks only one file with a given name, a Plex copy with that name in a different series is matched to it. Before a live episode reclaim, check that the recorded Sonarr file ID's full path is the episode you mean when filenames can coincide across series. A copy that matches unambiguously is `tracked`; every other copy remains `unknown`. The report never labels a TV copy `untracked`.
+- **Sonarr episodes:** matching is by tracked filename across Sonarr's whole library rather than one series. A copy whose filename Sonarr tracks, and which is the only logical copy in its Plex group with that name, is `tracked`; every other copy remains `unknown`. The report never labels a TV copy `untracked`. The label and the file ID used for deletion are separate: when Sonarr tracks that filename in several series, the copy is still `tracked` but no file ID is pinned, so web reclaim refuses it. When Sonarr tracks only one file with that name, its ID is attached even if that file belongs to a different series, so before a live episode reclaim check that the recorded Sonarr file ID's full path is the episode you mean when filenames can coincide across series.
 
 In both, a tracked basename that more than one logical copy in the group shares cannot by itself identify a copy, so a copy matched only that way stays `unknown`; a stacked copy with another, uniquely matched part is still `tracked`. A reclaim of a `tracked` copy needs a usable, revalidated `*arr` file ID for every physical part of it, including a sibling part that did not match; if any part lacks one, the request for that copy is refused before anything is deleted.
 
