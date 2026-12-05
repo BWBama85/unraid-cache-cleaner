@@ -403,7 +403,7 @@ Each configured integration annotates physical copies and records the relevant `
 
 | Association | Meaning | Web-action treatment |
 | --- | --- | --- |
-| `tracked` | The copy matched a Radarr/Sonarr file under the rules below | Reclaim through that service's API so it does not immediately replace the file |
+| `tracked` | The copy matched a Radarr/Sonarr file under the rules below | Reclaim through that service's API, which updates the service's own file record; it does not change monitoring, so a still-monitored item can be searched for and downloaded again |
 | `untracked` | Radarr confidently identified a redundant movie copy it does not track | Eligible for mapped filesystem reclaim |
 | `unknown` | Tracking state could not be proved | Never auto-reclaimed |
 
@@ -414,7 +414,7 @@ The movie and episode joins are intentionally different:
 
 In both, a tracked basename that more than one logical copy in the group shares cannot by itself identify a copy, so a copy matched only that way stays `unknown`; a stacked copy with another, uniquely matched part is still `tracked`. A reclaim of a `tracked` copy needs a usable, revalidated `*arr` file ID for every physical part of it, including a sibling part that did not match; if any part lacks one, the request for that copy is refused before anything is deleted.
 
-In the terminal report, a reclaimable row whose redundant copy (the one to be deleted) is tracked is tagged `[arr:tracked]`, and that file is listed in the arr-tracked section; delete it through Radarr/Sonarr (or unmonitor it first) or it is downloaded again. Until `RADARR_*`/`SONARR_*` are set, that section shows a `Not configured` hint, which means tracking was never checked, not that nothing is tracked.
+In the terminal report, a reclaimable row whose redundant copy (the one to be deleted) is tracked is tagged `[arr:tracked]`, and that file is listed in the arr-tracked section; delete it through Radarr/Sonarr so their file record stays consistent, and check the item's monitoring and search settings if you need to prevent a replacement download, since a delete alone does not stop a monitored item from being grabbed again. Until `RADARR_*`/`SONARR_*` are set, that section shows a `Not configured` hint, which means tracking was never checked, not that nothing is tracked.
 
 This is a prerequisite for browser reclaim, not just an optional badge. A Plex-only report has no association data, so its copies resolve to `unknown` and the action layer refuses them. Regenerate older reports after enabling `*arr` integration so tracked parts also carry current file IDs.
 
