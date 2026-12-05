@@ -34,7 +34,7 @@ Although the packaged image is designed for Unraid, the CLI also works on compat
 - An untracked file must pass both the persistent orphan grace period and the minimum file-age check before it is eligible. The grace period follows the path, not the file: as long as the path stays a candidate across scans its first-seen time is kept, and the age check uses the current file's mtime, so a file with an old mtime that replaces an orphan at the same path can be deleted without a fresh grace window. Age, torrent protection, and symlink filtering are all checked when the scan runs; cleanup then unlinks the eligible pathname without rechecking its identity, mtime, or torrent membership, so a file, or a symlink to an existing target, that replaces it between the scan and the delete can be removed too. (A replacement directory or a dangling symlink is reported as failed or missing and left alone.) The delete also resolves the file's parent directories again, so if a parent is replaced by a symlink in that window, a file outside the watch root can be deleted: keep the directory tree under a watch root stable while live cleanup runs.
 - Candidate history, extraction records, and delete audits live in a persistent SQLite database under `/config`.
 - Cleanup and extraction default to `DRY_RUN=true`; web reclaims have their own second dry-run switch.
-- `mismatch` and `different-content` groups, the selected keeper, and copies with unknown Radarr/Sonarr association are never reclaimed by the web action layer. (A `different` hash bucket inside an `upgrade` group is only an annotation and protects nothing.)
+- The web action layer never reclaims `mismatch` or `different-content` groups, copies with unknown Radarr/Sonarr association, the keeper row, or a target that shares the keeper's Plex path. Keeper paths are compared before `WEB_MEDIA_PATH_MAP` translation, so the keeper's file is protected on disk only while distinct Plex paths resolve to distinct files. (A `different` hash bucket inside an `upgrade` group is only an annotation and protects nothing.)
 - Failed operations are reported and retried or left for review; there is no quarantine or undo after a successful delete.
 
 No automated classifier can replace reviewing your own paths and reports. Keep both deletion switches in dry-run mode until the output matches your storage layout.
@@ -314,7 +314,7 @@ Configuration:    WEB_MEDIA_PATH_MAP=/media:/library
 
 Mount the cleaner's media path read-only for hashing. Change it to read/write only if you intentionally enable filesystem reclaims. Tracked copies are reclaimed through Radarr/Sonarr and do not require a direct media mount.
 
-The published image currently runs as the container's default root user and does not implement `PUID`/`PGID` variables. `EXTRACT_OWNER` is only a best-effort ownership change for newly extracted files; it does not change the process user.
+The published image currently runs as the container's default root user and does not implement `PUID`/`PGID` variables. `EXTRACT_OWNER` is only a best-effort ownership change for the files identified as extraction outputs, including existing files an extraction overwrote, and for directories the extraction created; it does not change the process user.
 
 ### Persistent data
 
@@ -553,7 +553,7 @@ The built-in server has no native TLS, multi-user accounts, or password database
 - `X-Forwarded-*` headers are not trusted for Host/origin decisions.
 - Service clients refuse redirects to another host, so qBittorrent cookies, Plex tokens, and Radarr/Sonarr API keys stay on the configured host. HTTPS is enforced through a redirect chain only when the configured base URL is `https://`: with an `http://` base, a same-host chain may move between HTTP and HTTPS. Configure HTTPS base URLs where the service supports them. `HTTP_MAX_ATTEMPTS` retries only GET/HEAD reads; qBittorrent login POSTs and Radarr/Sonarr DELETEs are never retried automatically.
 - Report and action-history views expose absolute media paths and sizes. They are LAN-readable by default; enable `WEB_ACTION_REPORT_AUTH=true` and `WEB_ACTION_HISTORY_AUTH=true` to gate both behind the reclaim credential.
-- The read-view auth switches fail closed when actions or the token are missing. `/healthz` remains unauthenticated but is still subject to the Host allow-list.
+- The read-view auth switches fail closed when actions or the token are missing: the gated views return `403` to everyone, and the server logs a startup warning naming the misconfiguration, so check the log when a report or history view is unexpectedly locked. `/healthz` remains unauthenticated but is still subject to the Host allow-list.
 
 `WEB_ACTION_INLINE_SCRIPT=true` adds nonce-authorized progressive enhancement: select-all/live totals on the reclaim form and live regeneration-status polling. All browser flows continue to work without JavaScript.
 
@@ -769,9 +769,11 @@ The optional `/healthz` route only checks HTTP-listener liveness. It does not va
 | Extraction remains deferred | Check archive age, first volume, integrity, and—in integrated mode—qBittorrent completion state |
 | Permission denied | Confirm `/config` and every mutating target are read/write; hashing alone only needs media read access |
 
-### Non-destructive diagnostic scripts
+<a id="non-destructive-diagnostic-scripts"></a>
 
-The repository contains three host-side scripts; they do not delete watched media and are not copied into the container image. Clone/download the repository on the Unraid host, then run them from `scripts/`. The example requires host `git`; `fresh-check.sh` also requires host `python3` and updates the cleaner's dry-run state/report.
+### Diagnostic scripts
+
+The repository contains three host-side scripts, not copied into the container image. `inspect-mounts.sh` and `diagnose-unraid.sh` are read-only toward watched media. `fresh-check.sh` runs the container's own `scan` and refuses only when it reads a false `DRY_RUN`: if that lookup fails on a container set to `DRY_RUN=false`, it can run a live scan and delete eligible files. When you need a guaranteed preview, use the one-shot `docker run --rm ... -e DRY_RUN=true ... scan` command under [Docker service](#docker-service) instead. Clone/download the repository on the Unraid host, then run them from `scripts/`. The example requires host `git`; `fresh-check.sh` also requires host `python3` and updates the cleaner's dry-run state/report.
 
 | Script | Purpose |
 | --- | --- |
