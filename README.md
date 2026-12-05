@@ -29,9 +29,9 @@ Although the packaged image is designed for Unraid, the CLI also works on compat
 
 - A torrent is protected, regardless of its download state, when its qBittorrent-reported path is mounted at the same path in the cleaner and lies within a watch root. A watch root nested inside a torrent's content directory does not protect that torrent; see [the path-mapping rule](#the-path-mapping-rule). Protection matches container pathnames: if the same downloads are also reachable under another watched path (two bind mounts of one host directory, or a symlinked alias), the copy under the other spelling looks like an orphan. Watch each download tree once, spelled the way qBittorrent reports it.
 - Multi-file torrent directories are protected as units. With the default parent-protection option, a single-file torrent below a watch root protects its parent directory too.
-- Symlinks found below a watch root are never followed or deleted, built-in temporary-file globs are always excluded, and operator globs are additive. A configured watch root that is itself a symlink to a directory is followed, so check where each root really resolves.
+- Symlinks found below a watch root are never followed or selected for deletion during the scan, built-in temporary-file globs are always excluded, and operator globs are additive. A configured watch root that is itself a symlink to a directory is followed, so check where each root really resolves.
 - Any file under `WATCH_PATHS` that is not tracked, protected, or excluded becomes an orphan candidate—even if it was never a torrent—so do not aim the cleaner at a mixed-use directory without exclusions. That includes a Plex library: keep library paths outside the watch roots, or exclude their contents with a descendant glob such as `/data/library/*` in `EXCLUDED_GLOBS`, or cleanup can delete library media with `DRY_RUN=false`. A bare directory path (`/data/library`) excludes nothing below it: globs match file paths and basenames, not directories.
-- An untracked file must pass both the persistent orphan grace period and the minimum file-age check before it is eligible. The grace period follows the path, not the file: as long as the path stays a candidate across scans its first-seen time is kept, and the age check uses the current file's mtime, so a file with an old mtime that replaces an orphan at the same path can be deleted without a fresh grace window. Age, torrent protection, and symlink filtering are all checked when the scan runs; cleanup then unlinks the eligible pathname without rechecking its identity, mtime, or torrent membership, so a file, or a symlink to an existing target, that replaces it between the scan and the delete can be removed too. (A replacement directory or a dangling symlink is reported as failed or missing and left alone.)
+- An untracked file must pass both the persistent orphan grace period and the minimum file-age check before it is eligible. The grace period follows the path, not the file: as long as the path stays a candidate across scans its first-seen time is kept, and the age check uses the current file's mtime, so a file with an old mtime that replaces an orphan at the same path can be deleted without a fresh grace window. Age, torrent protection, and symlink filtering are all checked when the scan runs; cleanup then unlinks the eligible pathname without rechecking its identity, mtime, or torrent membership, so a file, or a symlink to an existing target, that replaces it between the scan and the delete can be removed too. (A replacement directory or a dangling symlink is reported as failed or missing and left alone.) The delete also resolves the file's parent directories again, so if a parent is replaced by a symlink in that window, a file outside the watch root can be deleted: keep the directory tree under a watch root stable while live cleanup runs.
 - Candidate history, extraction records, and delete audits live in a persistent SQLite database under `/config`.
 - Cleanup and extraction default to `DRY_RUN=true`; web reclaims have their own second dry-run switch.
 - `mismatch` and `different-content` groups, the selected keeper, and copies with unknown Radarr/Sonarr association are never reclaimed by the web action layer. (A `different` hash bucket inside an `upgrade` group is only an annotation and protects nothing.)
@@ -110,7 +110,7 @@ docker logs --tail 100 unraid-cache-cleaner
 cat /mnt/user/appdata/unraid-cache-cleaner/last-run.json
 ```
 
-The report holds the resolved watch roots, torrent and scanned-file counts, the orphan-candidate and eligible counts (counts only, not a list of candidate paths), warnings/errors, and the path of every file action that was taken or would be taken. A dry run lists eligible files only: with `DELETE_EMPTY_DIRS=true`, directories emptied by deletion are removed, and reported, only by a live run. A cycle that fails before writing the report leaves the previous one in place, and the report is written directly rather than atomically, so a failure while writing (a full disk) can leave it incomplete. A skipped watch root appears only in the log. Before relying on the report, check that it parses as JSON, check its timestamp, and read the container log. Leave the service in dry-run mode for at least one full `ORPHAN_GRACE_SECONDS` window (six hours by default) and inspect more than one cycle.
+The report holds the resolved watch roots, torrent and scanned-file counts, the orphan-candidate and eligible counts (counts only, not a list of candidate paths), warnings/errors, and the path of every file action that was taken or would be taken. In a dry run the `delete` actions are eligible files only: with `DELETE_EMPTY_DIRS=true`, directories emptied by deletion are removed, and reported, only by a live run. With extraction enabled, extraction rows are listed separately, and a dry run's `would_extract` does not check whether the archive was already extracted, so it can list one a live run would skip. A cycle that fails before writing the report leaves the previous one in place, and the report is written directly rather than atomically, so a failure while writing (a full disk) can leave it incomplete. A skipped watch root appears only in the log. Before relying on the report, check that it parses as JSON, check its timestamp, and read the container log. Leave the service in dry-run mode for at least one full `ORPHAN_GRACE_SECONDS` window (six hours by default) and inspect more than one cycle.
 
 Dry-run scans still update the persistent candidate observation window. That is intentional: when you later enable deletion, files that have already remained orphaned for the full grace period may be eligible on the next cycle.
 
@@ -230,7 +230,7 @@ Configuration is environment-variable-only. The table lists the Python runtime d
 | `EXTRACT_TOOL` | `unar` | Archive binary name or full path (`lsar` is derived from it for the integrity test) |
 | `EXTRACT_OWNER` | empty | Numeric `uid:gid` for a best-effort chown of extracted files (Unraid = `99:100`); empty skips chown |
 | `EXTRACT_MIN_AGE_SECONDS` | `300` | Skip archives whose newest volume is younger than this (settle guard against still-downloading files) |
-| `EXTRACT_PROTECT_SECONDS` | `86400` | Keep extracted output undeletable for this long after extraction, so *arr can import it before normal orphan cleanup resumes |
+| `EXTRACT_PROTECT_SECONDS` | `86400` | Keep recorded extracted output undeletable for at most this long after extraction, so *arr can import it before normal orphan cleanup resumes. A replacement archive at the same path that extracts successfully supersedes the earlier output records |
 
 ### Plex and hashing variables
 
@@ -410,6 +410,8 @@ The movie and episode joins are intentionally different:
 - **Sonarr episodes:** matching is by tracked filename. A copy that matches unambiguously is `tracked`; every other copy remains `unknown`. The report never labels a TV copy `untracked`.
 
 In both, a tracked basename that more than one logical copy in the group shares cannot by itself identify a copy, so a copy matched only that way stays `unknown`; a stacked copy with another, uniquely matched part is still `tracked`. A reclaim of a `tracked` copy needs a usable, revalidated `*arr` file ID for every physical part of it, including a sibling part that did not match; if any part lacks one, the request for that copy is refused before anything is deleted.
+
+In the terminal report, a reclaimable row whose redundant copy (the one to be deleted) is tracked is tagged `[arr:tracked]`, and that file is listed in the arr-tracked section; delete it through Radarr/Sonarr (or unmonitor it first) or it is downloaded again. Until `RADARR_*`/`SONARR_*` are set, that section shows a `Not configured` hint, which means tracking was never checked, not that nothing is tracked.
 
 This is a prerequisite for browser reclaim, not just an optional badge. A Plex-only report has no association data, so its copies resolve to `unknown` and the action layer refuses them. Regenerate older reports after enabling `*arr` integration so tracked parts also carry current file IDs.
 
@@ -596,7 +598,7 @@ EXTRACT_ENABLED=true DRY_RUN=false WATCH_PATHS=/data unraid-cache-cleaner extrac
 
 - Extraction is off by default and honors the main `DRY_RUN` switch. A dry run reports `would_extract` and writes no archive output.
 - Successful archives are recorded in SQLite so later cycles do not extract them again. Identity-aware claims in the shared SQLite store keep a standalone `extract` process and `service` from doing the same work concurrently, provided both use the same `STATE_DB_PATH`. A claim expires two hours (7,200 seconds) after the start of the extraction pass, not of that archive: the timestamp is taken once before discovery, so time spent on discovery and earlier archives counts. If a pass runs past that, another process can claim a later archive and extract it into the same destination.
-- Recorded outputs are protected as exact paths in the current cleanup cycle and for `EXTRACT_PROTECT_SECONDS` afterward (24 hours by default), giving Radarr/Sonarr time to import them without protecting an entire watch root.
+- Recorded outputs are protected as exact paths in the current cleanup cycle and for up to `EXTRACT_PROTECT_SECONDS` afterward (24 hours by default), giving Radarr/Sonarr time to import them without protecting an entire watch root. If a different archive replaces the original at the same path and extracts successfully, its outputs supersede the earlier record, and a file only the first archive produced loses protection early.
 - `name.partNN.rar` and legacy `name.rar` + `name.rNN` sets are treated as one archive. A failed integrity test or an unsettled set is deferred, and reconsidered on a later cycle if it is still there; a set with no first volume is not picked up at all until the first volume appears. Deferring does not protect the archive's volumes from cleanup: an untracked archive that meets the cleanup thresholds can be deleted in the same live scan.
 - The integrity test is `lsar -test`, using the `lsar` beside `EXTRACT_TOOL`, whose name is derived by replacing a trailing `unar` in the tool's basename. The test is skipped and passes when no name can be derived (an `EXTRACT_TOOL` wrapper whose basename does not end in `unar`) or the derived executable cannot be found (possible on a source install), so a dry run's `would_extract` then says nothing about integrity and a live run finds corruption only while extracting.
 - Integrated `scan`/`service` also defers archives beneath a torrent that qBittorrent reports as incomplete, when that torrent's content path is below a watch root. A torrent whose content path is the watch root itself is not used for this check (it would defer the whole root); archives there rely on the other checks below. Standalone `extract` has no qBittorrent client; it relies on explicit `WATCH_PATHS`, `EXTRACT_MIN_AGE_SECONDS`, first-volume detection, and the integrity test.
@@ -647,7 +649,19 @@ docker run -d \
   ghcr.io/bwbama85/unraid-cache-cleaner:latest service
 ```
 
-The `--network media` example assumes qBittorrent is on the same user-defined Docker network and `QBITTORRENT_URL` uses its container name. Otherwise remove that option and set the URL to a host/LAN IP plus qBittorrent's published WebUI port.
+To preview one cleanup scan with the image instead of starting the service, run `scan` once with the same network, env file, and mounts, and force dry-run:
+
+```bash
+docker run --rm \
+  --network media \
+  --env-file /opt/unraid-cache-cleaner.env \
+  -e DRY_RUN=true \
+  -v /srv/unraid-cache-cleaner:/config:rw \
+  -v /srv/downloads:/data:rw \
+  ghcr.io/bwbama85/unraid-cache-cleaner:latest scan
+```
+
+The `--network media` examples assume qBittorrent is on the same user-defined Docker network and `QBITTORRENT_URL` uses its container name. Otherwise remove the option and set the URL to a host/LAN IP plus qBittorrent's published WebUI port.
 
 To expose the optional web UI from `service`, set `WEB_ENABLED=true` in the env file (`.env.example` ships it `false`), add `-p 8090:8080`, and keep `WEB_BIND_ADDRESS=0.0.0.0`. Here `8090` is an arbitrary unused host port and `8080` must match `WEB_PORT` inside the container. Dockerfile `EXPOSE` metadata does not publish the port on its own.
 
