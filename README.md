@@ -38,7 +38,7 @@ Although the packaged image is designed for Unraid, the CLI also works on compat
 - Candidate history, extraction records, and delete audits live in a persistent SQLite database under `/config`.
 - Cleanup and extraction default to `DRY_RUN=true`; web reclaims have their own second dry-run switch.
 - The web action layer never reclaims `mismatch` or `different-content` groups, copies with unknown Radarr/Sonarr association, the keeper row, or a target that shares its own group's keeper Plex path. Keeper protection is per report group and compares Plex paths before `WEB_MEDIA_PATH_MAP` translation, so the keeper's file is protected on disk only while distinct Plex paths resolve to distinct files and no other Plex item lists the same file as a reclaimable copy. (A `different` hash bucket inside an `upgrade` group is only an annotation and protects nothing.)
-- Failed file operations are reported and retried or left for review; removing emptied directories is best effort, and a directory that cannot be removed is skipped without a report entry (only successful removals are reported). There is no quarantine or undo after a successful delete.
+- A failed delete of an eligible file is reported and retried or left for review. Scanning is quieter: a subdirectory the cleaner cannot read, or a file whose `stat()` fails, is skipped without a warning, so unreadable files are simply absent from the counts; removing emptied directories is best effort, and a directory that cannot be removed is skipped without a report entry (only successful removals are reported). There is no quarantine or undo after a successful delete.
 
 No automated classifier can replace reviewing your own paths and reports. Keep both deletion switches in dry-run mode until the output matches your storage layout.
 
@@ -337,11 +337,11 @@ Losing `/config` resets the orphan observation history, extraction idempotency r
 
 ### Generate a report
 
-Set the Plex base URL and token, then run:
+Export the Plex base URL and token in your shell (the later report examples assume them), then run:
 
 ```bash
-PLEX_URL=http://192.168.1.10:32400 \
-PLEX_TOKEN=your-x-plex-token \
+export PLEX_URL=http://192.168.1.10:32400
+export PLEX_TOKEN=your-x-plex-token
 unraid-cache-cleaner plex-duplicates
 ```
 
