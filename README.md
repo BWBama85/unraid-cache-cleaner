@@ -23,13 +23,15 @@ Although the packaged image is designed for Unraid, the CLI also works on compat
 | Duplicate-report web UI | `web`, or `WEB_ENABLED=true` with `service` | Viewer only | No |
 | Browser/API duplicate reclaim | Web UI with `WEB_ENABLE_ACTIONS=true` | `WEB_ACTIONS_DRY_RUN=true` | Deletes only after actions and real deletes are both enabled; startup [recovery](#browser-and-api-reclaim) can rename a crash-staged file back to its original name even in dry-run |
 
+<a id="why-this-version-is-safer"></a>
+
 ## Safety Model
 
-- Every torrent whose qBittorrent-reported path is correctly mounted in the cleaner is protected, regardless of its download state.
+- Every torrent whose qBittorrent-reported path is correctly mounted in the cleaner is protected, regardless of its download state. Protection matches container pathnames: if the same downloads are also reachable under another watched path (two bind mounts of one host directory, or a symlinked alias), the copy under the other spelling looks like an orphan. Watch each download tree once, spelled the way qBittorrent reports it.
 - Multi-file torrent directories are protected as units. With the default parent-protection option, a single-file torrent below a watch root protects its parent directory too.
 - Symlinks found below a watch root are never followed or deleted, built-in temporary-file globs are always excluded, and operator globs are additive. A configured watch root that is itself a symlink to a directory is followed, so check where each root really resolves.
 - Any file under `WATCH_PATHS` that is not tracked, protected, or excluded becomes an orphan candidate—even if it was never a torrent—so do not aim the cleaner at a mixed-use directory without exclusions. That includes a Plex library: keep library paths outside the watch roots, or exclude their contents with a descendant glob such as `/data/library/*` in `EXCLUDED_GLOBS`, or cleanup can delete library media with `DRY_RUN=false`. A bare directory path (`/data/library`) excludes nothing below it: globs match file paths and basenames, not directories.
-- An untracked file must pass both the persistent orphan grace period and the minimum file-age check before it is eligible. The grace period follows the path, not the file: as long as the path stays a candidate across scans its first-seen time is kept, and the age check uses the current file's mtime, so a file with an old mtime that replaces an orphan at the same path can be deleted without a fresh grace window.
+- An untracked file must pass both the persistent orphan grace period and the minimum file-age check before it is eligible. The grace period follows the path, not the file: as long as the path stays a candidate across scans its first-seen time is kept, and the age check uses the current file's mtime, so a file with an old mtime that replaces an orphan at the same path can be deleted without a fresh grace window. Age, torrent protection, and symlink filtering are all checked when the scan runs; cleanup then unlinks the eligible pathname without rechecking its identity, type, mtime, or torrent membership, so anything that replaces it between the scan and the delete is removed too.
 - Candidate history, extraction records, and delete audits live in a persistent SQLite database under `/config`.
 - Cleanup and extraction default to `DRY_RUN=true`; web reclaims have their own second dry-run switch.
 - `mismatch` and `different-content` groups, the selected keeper, and copies with unknown Radarr/Sonarr association are never reclaimed by the web action layer. (A `different` hash bucket inside an `upgrade` group is only an annotation and protects nothing.)
@@ -53,7 +55,11 @@ No automated classifier can replace reviewing your own paths and reports. Keep b
 - [Current Scope and Limitations](#current-scope-and-limitations)
 - [License](#license)
 
+<a id="quick-start"></a>
+
 ## Quick Start on Unraid
+
+<a id="unraid-one-line-install"></a>
 
 ### 1. Install the template
 
@@ -64,6 +70,8 @@ curl -fsSL https://raw.githubusercontent.com/BWBama85/unraid-cache-cleaner/main/
 ```
 
 This copies the bundled Docker template into Unraid's user-template directory. If you prefer to inspect it before running it, see [`scripts/install-unraid-template.sh`](scripts/install-unraid-template.sh).
+
+<a id="2-set-the-required-environment-variables"></a>
 
 ### 2. Add the container
 
@@ -89,6 +97,9 @@ DRY_RUN=true
 
 If scripts, logs, or unrelated data also live under the watch root, add them to `EXCLUDED_GLOBS` before starting. An annotated starter file is available at [`.env.example`](.env.example).
 
+<a id="3-run-a-one-shot-dry-run"></a>
+<a id="4-review-the-run-report"></a>
+
 ### 3. Start in dry-run mode
 
 Start the container. Its default command is `service`: it scans immediately and then repeats every `POLL_INTERVAL_SECONDS` (five minutes by default).
@@ -104,6 +115,8 @@ The report holds the resolved watch roots, torrent and scanned-file counts, the 
 
 Dry-run scans still update the persistent candidate observation window. That is intentional: when you later enable deletion, files that have already remained orphaned for the full grace period may be eligible on the next cycle.
 
+<a id="5-turn-on-deletion"></a>
+
 ### 4. Enable cleanup
 
 Only after the report contains nothing you need, change:
@@ -113,6 +126,8 @@ DRY_RUN=false
 ```
 
 Restart the container and continue monitoring `/config/last-run.json`. RAR extraction, the web UI, and web reclaims remain off until separately enabled.
+
+<a id="1-mount-the-same-internal-path-qbittorrent-uses"></a>
 
 ## The Path-Mapping Rule
 
@@ -152,6 +167,8 @@ docker exec unraid-cache-cleaner unraid-cache-cleaner plex-duplicates --json-onl
 ```
 
 `plex-duplicates` also accepts `--limit N` for terminal rows and repeatable `--section ID` overrides. Omitting a command runs `service`.
+
+<a id="operating-model"></a>
 
 ## How qBittorrent Cleanup Works
 
@@ -367,6 +384,8 @@ Depending on enabled features, the terminal and web reports show:
 
 Treat `reclaimable` as eligible under the report's metadata rules, not as permission to delete blindly. With hashing off, `identical` means equal resolution and size—not proven byte identity. Without Radarr/Sonarr association, the report also cannot know which copy an automation service will replace.
 
+<a id="radarrsonarr-tracking-optional"></a>
+
 ### Radarr and Sonarr association
 
 Set both values for each service you want to use:
@@ -391,9 +410,12 @@ The movie and episode joins are intentionally different:
 - **Radarr movies:** Plex TMDB IDs anchor the movie match; a copy whose basename matches the tracked file unambiguously is `tracked`, while other copies in that confidently matched movie can be `untracked`.
 - **Sonarr episodes:** matching is by tracked filename. A copy that matches unambiguously is `tracked`; every other copy remains `unknown`. The report never labels a TV copy `untracked`.
 
-In both, a tracked basename that more than one logical copy in the group shares cannot by itself identify a copy, so a copy matched only that way stays `unknown`; a stacked copy with another, uniquely matched part is still `tracked`. A reclaim of a `tracked` copy also needs a usable `*arr` file ID for every tracked part.
+In both, a tracked basename that more than one logical copy in the group shares cannot by itself identify a copy, so a copy matched only that way stays `unknown`; a stacked copy with another, uniquely matched part is still `tracked`. A reclaim of a `tracked` copy needs a usable, revalidated `*arr` file ID for every physical part of it, including a sibling part that did not match; if any part lacks one, the request for that copy is refused before anything is deleted.
 
 This is a prerequisite for browser reclaim, not just an optional badge. A Plex-only report has no association data, so its copies resolve to `unknown` and the action layer refuses them. Regenerate older reports after enabling `*arr` integration so tracked parts also carry current file IDs.
+
+<a id="content-hash-confirmation-hash_mode"></a>
+<a id="same-size-copies-inside-an-upgrade"></a>
 
 ### Content-hash confirmation
 
@@ -405,7 +427,7 @@ This is a prerequisite for browser reclaim, not just an optional badge. A Plex-o
 | `partial` | File size plus first and last 4 MiB of each part | Constant-cost strong signal; a match is `sample-match`, not proof |
 | `full` | Streams each relevant file through SHA-256 | Byte-for-byte verdict: `confirmed` in `hash_status`, `[hash:confirmed]` in the CLI |
 
-Hashing never mutates media. For an `identical` group, it can only make the action set more conservative: a mismatch changes the group to `different-content`, sets reclaimable bytes to zero, and removes it from web actions. An unreadable, unmapped, missing, symlinked, size-drifted, or incompatible stacked copy becomes `unhashable`; it remains eligible under the original size-only rules but is never presented as confirmed.
+Hashing never mutates media. For an `identical` group, it can only make the action set more conservative: a mismatch changes the group to `different-content`, sets reclaimable bytes to zero, and removes it from web actions. The verdict is for the whole group and needs every copy to be readable and comparable: if any copy is unreadable, unmapped, missing, symlinked, size-drifted, or an incompatible stack, the group is `unhashable` and stays eligible under the original size-only rules, even when its readable copies differ. It is never presented as confirmed.
 
 For an `upgrade` group, only same-size buckets containing at least two logical copies are hashed. Their `confirmed`, `sample-match`, `different`, or `unhashable` annotation explains possible redundancy but does not change the keeper or reclaimable totals; unique-size copies are not read.
 
@@ -496,7 +518,7 @@ Before a web reclaim can succeed:
 5. Leave `unknown` copies for manual review; Sonarr's unmatched episode copies are always unknown.
 6. Set `WEB_ACTIONS_DRY_RUN=false` only when you intend the confirmation step or JSON request to delete real media.
 
-The action service resolves every submitted `{rating_key, part_id}` against a freshly loaded server-side report. It refuses a stale report timestamp, a group with no keeper record in that report, the keeper itself, shared keeper paths, `mismatch`, `different-content`, `unknown` associations, malformed parts, and, for filesystem reclaim, paths with no `WEB_MEDIA_PATH_MAP` mapping (tracked deletes go through the `*arr` API and need no map). The keeper is checked as a record in the report, not as a file on disk: if the keeper file has gone since the report was generated, a redundant copy can still be deleted, so regenerate the report after moving or removing media. The live checks below apply to each deletion target. Client-supplied paths, sizes, associations, and backends are never trusted.
+The action service resolves every submitted `{rating_key, part_id}` against a freshly loaded server-side report. It refuses a stale report timestamp, a group with no keeper record in that report, the keeper itself, a target whose Plex path equals the keeper's, `mismatch`, `different-content`, `unknown` associations, malformed parts, and, for filesystem reclaim, paths with no `WEB_MEDIA_PATH_MAP` mapping (tracked deletes go through the `*arr` API and need no map). Keeper paths are compared as Plex reports them, before `WEB_MEDIA_PATH_MAP` translation, so if two Plex prefixes map to the same cleaner directory, verify that distinct Plex paths in a group resolve to distinct files. The keeper is also checked as a record in the report, not as a file on disk: if the keeper file has gone since the report was generated, a redundant copy can still be deleted, so regenerate the report after moving or removing media. The live checks below apply to each deletion target. Client-supplied paths, sizes, associations, and backends are never trusted.
 
 - **Tracked copy:** the saved Radarr/Sonarr file ID is fetched immediately before delete; a missing ID, changed basename, or changed positive size is refused with a regenerate hint.
 - **Stacked tracked copy:** all parts are prevalidated before any delete, but the Radarr/Sonarr DELETE requests then run sequentially and cannot be rolled back. If a later request fails, earlier parts remain deleted and the partial result is audited.
@@ -524,13 +546,16 @@ The built-in server has no native TLS, multi-user accounts, or password database
 
 - The Python default bind is loopback. The Unraid/example configuration binds all interfaces.
 - IP-literal and `localhost` Host headers are accepted. Any hostname such as `tower.local` must appear in `WEB_ALLOWED_HOSTS`; hostnames from `WEB_ALLOWED_ORIGINS` are also admitted.
-- A browser mutation on a non-loopback bind must be same-origin. Behind a TLS-terminating reverse proxy, add the external origin such as `https://media.example.com` to `WEB_ALLOWED_ORIGINS`.
+- A browser form must carry a matching `Origin`, or, when `Origin` is missing, a same-origin `Referer`. On a non-loopback bind a form with neither is refused; on a loopback bind it is tolerated. A token-authenticated JSON request may omit `Origin`, but one it sends must match.
+- A browser mutation on a non-loopback bind must therefore be same-origin. Behind a TLS-terminating reverse proxy, add the external origin such as `https://media.example.com` to `WEB_ALLOWED_ORIGINS`.
 - `X-Forwarded-*` headers are not trusted for Host/origin decisions.
 - Service clients refuse redirects to another host and HTTPS-to-HTTP downgrades so qBittorrent cookies, Plex tokens, and Radarr/Sonarr API keys stay on the configured host. `HTTP_MAX_ATTEMPTS` retries only GET/HEAD reads; qBittorrent login POSTs and Radarr/Sonarr DELETEs are never retried automatically.
 - Report and action-history views expose absolute media paths and sizes. They are LAN-readable by default; enable `WEB_ACTION_REPORT_AUTH=true` and `WEB_ACTION_HISTORY_AUTH=true` to gate both behind the reclaim credential.
 - The read-view auth switches fail closed when actions or the token are missing. `/healthz` remains unauthenticated but is still subject to the Host allow-list.
 
 `WEB_ACTION_INLINE_SCRIPT=true` adds nonce-authorized progressive enhancement: select-all/live totals on the reclaim form and live regeneration-status polling. All browser flows continue to work without JavaScript.
+
+<a id="regenerating-the-report-from-the-browser"></a>
 
 ### Regenerate from the browser
 
@@ -571,15 +596,20 @@ EXTRACT_ENABLED=true DRY_RUN=false WATCH_PATHS=/data unraid-cache-cleaner extrac
 
 - Extraction is off by default and honors the main `DRY_RUN` switch. A dry run reports `would_extract` and writes no archive output.
 - Successful archives are recorded in SQLite so later cycles do not extract them again. Identity-aware claims in the shared SQLite store keep a standalone `extract` process and `service` from doing the same work concurrently, provided both use the same `STATE_DB_PATH`. A claim expires after two hours (7,200 seconds): if testing and extracting one archive takes longer, another process can claim it and extract into the same destination.
-- Fresh outputs are protected as exact paths in the current cleanup cycle and for `EXTRACT_PROTECT_SECONDS` afterward (24 hours by default), giving Radarr/Sonarr time to import them without protecting an entire watch root.
-- `name.partNN.rar` and legacy `name.rar` + `name.rNN` sets are treated as one archive. A missing first volume, failed integrity test, or unsettled set is deferred and retried.
+- Recorded outputs are protected as exact paths in the current cleanup cycle and for `EXTRACT_PROTECT_SECONDS` afterward (24 hours by default), giving Radarr/Sonarr time to import them without protecting an entire watch root.
+- `name.partNN.rar` and legacy `name.rar` + `name.rNN` sets are treated as one archive. A missing first volume, failed integrity test, or unsettled set is deferred, and reconsidered on a later cycle if it is still there. Deferring does not protect the archive's volumes from cleanup: an untracked archive that meets the cleanup thresholds can be deleted in the same live scan.
+- The integrity test is `lsar -test`, using the `lsar` that sits beside `EXTRACT_TOOL`. When no such binary is available (possible on a source install; the image has it), the test is skipped and passes, so a dry run's `would_extract` then says nothing about integrity and a live run finds corruption only while extracting.
 - Integrated `scan`/`service` also defers archives beneath a torrent that qBittorrent reports as incomplete, when that torrent's content path is below a watch root. A torrent whose content path is the watch root itself is not used for this check (it would defer the whole root); archives there rely on the other checks below. Standalone `extract` has no qBittorrent client; it relies on explicit `WATCH_PATHS`, `EXTRACT_MIN_AGE_SECONDS`, first-volume detection, and the integrity test.
-- `unar` runs in place with force-overwrite enabled and recursive extraction of nested archives disabled. Archive members are listed afterwards, during bookkeeping, so nested output paths are recorded precisely. A dry run stops before either step, so its output does not show which existing files an archive would overwrite: if collisions matter, compare the archive's member list (`lsar <archive>`) with the destination directory yourself before a live run.
+- `unar` runs in place with force-overwrite enabled and recursive extraction of nested archives disabled. Archive members are listed afterwards, during bookkeeping, so nested output paths are recorded precisely. When the member list cannot be read, outputs are found by comparing each file's size and mtime before and after, and an overwritten file whose size and mtime come out unchanged is not recorded, so it is not protected. A dry run stops before either step, so its output does not show which existing files an archive would overwrite: if collisions matter, compare the archive's member list (`lsar <archive>`) with the destination directory yourself before a live run.
 - `EXTRACT_OWNER=99:100` performs a best-effort chown of produced files for the common Unraid `nobody:users` ownership. It does not change the container process user.
 
 If you are migrating from an external `rar_extractor.sh` cron, enable this feature, observe a dry run, and remove the old cron so two extractors do not race. The old filename may remain in `EXCLUDED_GLOBS`, but it is no longer required.
 
+<a id="packaging"></a>
+
 ## Packaging and Other Install Methods
+
+<a id="hosted-container"></a>
 
 ### Published container
 
@@ -592,6 +622,8 @@ ghcr.io/bwbama85/unraid-cache-cleaner:sha-<commit>
 ```
 
 `latest` follows every push to `main` and is not signed. Release tags are SemVer builds; tag signing began with `v1.1.0`. A registry tag can be moved, so pin the image digest when strict reproducibility matters. The current workflow builds the GitHub-hosted runner's Linux/amd64 image and does not declare a multi-platform build.
+
+<a id="docker"></a>
 
 ### Docker service
 
@@ -651,6 +683,8 @@ Build the current checkout locally with:
 ```bash
 docker build -t unraid-cache-cleaner .
 ```
+
+<a id="local"></a>
 
 ### Source installation
 
@@ -747,6 +781,8 @@ Maintainers cut releases with the `/release` Claude Code skill ([`.claude/skills
 
 The changelog is written by hand by default; `--auto-changelog` uses [`scripts/generate_changelog.py`](scripts/generate_changelog.py), which groups `git log` by conventional-commit type into a draft to refine before committing.
 
+<a id="verifying-the-release-image"></a>
+
 ### Verify a signed release
 
 Tagged images from `v1.1.0` onward are signed keylessly with GitHub Actions OIDC. `latest` and `v1.0.0` are not signed. Verify a release tag with [cosign](https://docs.sigstore.dev/):
@@ -777,7 +813,7 @@ Handled CLI outcomes are generally:
 | `2` | qBittorrent/Plex/`*arr` client error (also used by `argparse` for invalid CLI syntax) |
 | `3` | Runtime failure such as no usable watch root or failure to start standalone web |
 
-Invalid environment values and unexpected errors may exit nonzero with a traceback. Logs are the authoritative detail.
+Standalone `extract` exits `0` even when archives failed or were deferred; a scheduler should read the `failed` and `deferred` counts in its `Extract complete` log summary. Invalid environment values and unexpected errors may exit nonzero with a traceback. Logs are the authoritative detail.
 
 See [docs/architecture.md](docs/architecture.md) for component design, [CHANGELOG.md](CHANGELOG.md) for release history, and the [issue tracker](https://github.com/BWBama85/unraid-cache-cleaner/issues) for bugs and feature requests. Do not include API keys, tokens, passwords, or private media paths in public issues.
 
@@ -790,6 +826,8 @@ See [docs/architecture.md](docs/architecture.md) for component design, [CHANGELO
 - `contrib/unraid-cache-cleaner.xml`: Unraid container template
 - `scripts/`: template installer, diagnostics, and release/changelog helpers
 - `.github/workflows/`: CI and GHCR publication/signing
+
+<a id="important-behavior-notes"></a>
 
 ## Current Scope and Limitations
 
