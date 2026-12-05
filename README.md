@@ -27,7 +27,7 @@ Although the packaged image is designed for Unraid, the CLI also works on compat
 
 ## Safety Model
 
-- Every torrent whose qBittorrent-reported path is correctly mounted in the cleaner is protected, regardless of its download state. Protection matches container pathnames: if the same downloads are also reachable under another watched path (two bind mounts of one host directory, or a symlinked alias), the copy under the other spelling looks like an orphan. Watch each download tree once, spelled the way qBittorrent reports it.
+- A torrent is protected, regardless of its download state, when its qBittorrent-reported path is mounted at the same path in the cleaner and lies within a watch root. A watch root nested inside a torrent's content directory does not protect that torrent; see [the path-mapping rule](#the-path-mapping-rule). Protection matches container pathnames: if the same downloads are also reachable under another watched path (two bind mounts of one host directory, or a symlinked alias), the copy under the other spelling looks like an orphan. Watch each download tree once, spelled the way qBittorrent reports it.
 - Multi-file torrent directories are protected as units. With the default parent-protection option, a single-file torrent below a watch root protects its parent directory too.
 - Symlinks found below a watch root are never followed or deleted, built-in temporary-file globs are always excluded, and operator globs are additive. A configured watch root that is itself a symlink to a directory is followed, so check where each root really resolves.
 - Any file under `WATCH_PATHS` that is not tracked, protected, or excluded becomes an orphan candidate—even if it was never a torrent—so do not aim the cleaner at a mixed-use directory without exclusions. That includes a Plex library: keep library paths outside the watch roots, or exclude their contents with a descendant glob such as `/data/library/*` in `EXCLUDED_GLOBS`, or cleanup can delete library media with `DRY_RUN=false`. A bare directory path (`/data/library`) excludes nothing below it: globs match file paths and basenames, not directories.
@@ -97,7 +97,6 @@ DRY_RUN=true
 
 If scripts, logs, or unrelated data also live under the watch root, add them to `EXCLUDED_GLOBS` before starting. An annotated starter file is available at [`.env.example`](.env.example).
 
-<a id="3-run-a-one-shot-dry-run"></a>
 <a id="4-review-the-run-report"></a>
 
 ### 3. Start in dry-run mode
@@ -111,7 +110,7 @@ docker logs --tail 100 unraid-cache-cleaner
 cat /mnt/user/appdata/unraid-cache-cleaner/last-run.json
 ```
 
-The report holds the resolved watch roots, torrent and scanned-file counts, the orphan-candidate and eligible counts (counts only, not a list of candidate paths), warnings/errors, and the path of every action that was taken or would be taken. A cycle that fails before writing the report leaves the previous one in place, and the report is written directly rather than atomically, so a failure while writing (a full disk) can leave it incomplete. A skipped watch root appears only in the log. Before relying on the report, check that it parses as JSON, check its timestamp, and read the container log. Leave the service in dry-run mode for at least one full `ORPHAN_GRACE_SECONDS` window (six hours by default) and inspect more than one cycle.
+The report holds the resolved watch roots, torrent and scanned-file counts, the orphan-candidate and eligible counts (counts only, not a list of candidate paths), warnings/errors, and the path of every file action that was taken or would be taken. A dry run lists eligible files only: with `DELETE_EMPTY_DIRS=true`, directories emptied by deletion are removed, and reported, only by a live run. A cycle that fails before writing the report leaves the previous one in place, and the report is written directly rather than atomically, so a failure while writing (a full disk) can leave it incomplete. A skipped watch root appears only in the log. Before relying on the report, check that it parses as JSON, check its timestamp, and read the container log. Leave the service in dry-run mode for at least one full `ORPHAN_GRACE_SECONDS` window (six hours by default) and inspect more than one cycle.
 
 Dry-run scans still update the persistent candidate observation window. That is intentional: when you later enable deletion, files that have already remained orphaned for the full grace period may be eligible on the next cycle.
 
@@ -131,7 +130,7 @@ Restart the container and continue monitoring `/config/last-run.json`. RAR extra
 
 ## The Path-Mapping Rule
 
-qBittorrent returns Linux paths such as `/data/Movie/file.mkv`. The cleaner must see that content at the **same path inside its own container**, and each watch root must contain the whole of every torrent's content directory: a torrent is protected only when its reported path lies within a watch root. A watch root nested inside a torrent (for example `WATCH_PATHS=/data/Show/Season1` for a torrent whose content path is `/data/Show`) does not protect that torrent's files, so they can be deleted once they pass the thresholds. Watch the download directory itself, not a folder inside a torrent. The host directory may be any location, but both containers must mount the same underlying data and use the same in-container target:
+qBittorrent returns Linux paths such as `/data/Movie/file.mkv`. The cleaner must see that content at the **same path inside its own container**, and a torrent is protected only when its reported path lies within a watch root. For each download tree you clean, watch the download directory that holds its torrents, spelled as qBittorrent reports it; separate trees (movies and TV, say) can have separate roots. A watch root nested inside a torrent (for example `WATCH_PATHS=/data/Show/Season1` for a torrent whose content path is `/data/Show`) does not protect that torrent's files, so they can be deleted once they pass the thresholds. The host directory may be any location, but both containers must mount the same underlying data and use the same in-container target:
 
 ```text
 qBittorrent:  /mnt/cache/downloads  ->  /data
@@ -528,7 +527,7 @@ The action service resolves every submitted `{rating_key, part_id}` against a fr
 - **Recovery:** on every web start with actions enabled, `WEB_ACTION_TOKEN` set and `WEB_MEDIA_PATH_MAP` set, the server sweeps the mapped media roots for leftover `*.uncc-reclaim` siblings. If a file exists at the original path, the sibling is treated as a completed delete's residue and removed; this checks only that the path exists, not its content, so after a rollback collision (another process recreated the original path) inspect both files before a live restart. If the original is missing, the audit trail decides: when it shows the enclosing reclaim committed, the sibling is removed; otherwise it is renamed back to its original path. `WEB_ACTIONS_DRY_RUN` suppresses both removals, but not the rename back. Anything ambiguous (a symlink, or a name too long to reconstruct) is left in place and logged. These appear in the action history as `web-reclaim:reconcile` rows.
 - **Audit:** real deletes and partial failures are recorded in `state.sqlite3`, best effort: the record is written after the delete, and a full or locked database is logged and does not undo it, so a deletion missing from the history may be in the web process log. Successful filesystem deletion has no quarantine or undo.
 
-The browser flow is always two-step: selection posts to a forced dry-run preview, then **Confirm** reruns all checks. A valid token mints an HMAC-signed `HttpOnly`, `SameSite=Strict` unlock session for `WEB_ACTION_SESSION_SECONDS`; rotating the token invalidates existing sessions. Cookies are not required: the confirm page also carries the same signed unlock value as a hidden `session` field, so the two-step flow works with cookies disabled. The field does not contain the raw token and comes only from an authenticated preview, but it is itself a reusable credential: protect the confirm page's HTML like the unlock cookie and do not share it. The session is deliberately reusable until it expires or the token rotates, so follow-up reclaims need no re-paste; every target is still re-validated against a freshly loaded report. The JSON API accepts the raw token in `X-Action-Token` (preferred) or a top-level `token` field in the JSON body; it does not use the browser unlock cookie for reclaim.
+The browser flow is always two-step: selection posts to a forced dry-run preview, then **Confirm** reruns all checks. A valid token mints an HMAC-signed `HttpOnly`, `SameSite=Strict` unlock session for `WEB_ACTION_SESSION_SECONDS`; rotating the token invalidates existing sessions. Cookies are not required for preview and confirmation: the confirm page also carries the same signed unlock value as a hidden `session` field, so the two-step flow works with cookies disabled while the report page is readable. With `WEB_ACTION_REPORT_AUTH=true`, unlocking the gated report through the browser form does need cookies. The field does not contain the raw token and comes only from an authenticated preview, but it is itself a reusable credential: protect the confirm page's HTML like the unlock cookie and do not share it. The session is deliberately reusable until it expires or the token rotates, so follow-up reclaims need no re-paste; every target is still re-validated against a freshly loaded report. The JSON API accepts the raw token in `X-Action-Token` (preferred) or a top-level `token` field in the JSON body; it does not use the browser unlock cookie for reclaim.
 
 Example API request while `WEB_ACTIONS_DRY_RUN=true`:
 
@@ -596,7 +595,7 @@ EXTRACT_ENABLED=true DRY_RUN=false WATCH_PATHS=/data unraid-cache-cleaner extrac
 ```
 
 - Extraction is off by default and honors the main `DRY_RUN` switch. A dry run reports `would_extract` and writes no archive output.
-- Successful archives are recorded in SQLite so later cycles do not extract them again. Identity-aware claims in the shared SQLite store keep a standalone `extract` process and `service` from doing the same work concurrently, provided both use the same `STATE_DB_PATH`. A claim expires after two hours (7,200 seconds): if testing and extracting one archive takes longer, another process can claim it and extract into the same destination.
+- Successful archives are recorded in SQLite so later cycles do not extract them again. Identity-aware claims in the shared SQLite store keep a standalone `extract` process and `service` from doing the same work concurrently, provided both use the same `STATE_DB_PATH`. A claim expires two hours (7,200 seconds) after the start of the extraction pass, not of that archive: the timestamp is taken once before discovery, so time spent on discovery and earlier archives counts. If a pass runs past that, another process can claim a later archive and extract it into the same destination.
 - Recorded outputs are protected as exact paths in the current cleanup cycle and for `EXTRACT_PROTECT_SECONDS` afterward (24 hours by default), giving Radarr/Sonarr time to import them without protecting an entire watch root.
 - `name.partNN.rar` and legacy `name.rar` + `name.rNN` sets are treated as one archive. A failed integrity test or an unsettled set is deferred, and reconsidered on a later cycle if it is still there; a set with no first volume is not picked up at all until the first volume appears. Deferring does not protect the archive's volumes from cleanup: an untracked archive that meets the cleanup thresholds can be deleted in the same live scan.
 - The integrity test is `lsar -test`, using the `lsar` beside `EXTRACT_TOOL`, whose name is derived by replacing a trailing `unar` in the tool's basename. The test is skipped and passes when no name can be derived (an `EXTRACT_TOOL` wrapper whose basename does not end in `unar`) or the derived executable cannot be found (possible on a source install), so a dry run's `would_extract` then says nothing about integrity and a live run finds corruption only while extracting.
@@ -696,6 +695,8 @@ docker build -t unraid-cache-cleaner .
 
 <a id="local"></a>
 
+<a id="3-run-a-one-shot-dry-run"></a>
+
 ### Source installation
 
 There is no PyPI publishing workflow. Install from a clone with Python 3.9 or newer:
@@ -710,6 +711,12 @@ export REPORT_PATH="$PWD/.local/last-run.json"
 export PLEX_DUPLICATE_REPORT_PATH="$PWD/.local/plex-duplicates.json"
 export HASH_CACHE_PATH="$PWD/.local/hash-cache.sqlite3"
 unraid-cache-cleaner --help
+```
+
+To preview a single cleanup scan straight from a checkout without installing, with the same overrides and the qBittorrent settings exported:
+
+```bash
+DRY_RUN=true PYTHONPATH=src python3 -m unraid_cache_cleaner scan
 ```
 
 The path overrides avoid the container-oriented `/config` defaults on a normal workstation. Install `unar`/`lsar` locally only if you intend to use extraction or run its real-binary test.
