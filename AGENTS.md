@@ -22,4 +22,5 @@
 - Prove a value safe from the statements that run before it: every binding form (assignment, printf -v, read, mapfile, for, eval) rebinds, and a conditional or grouped assignment is unproven; add a case per binding form.
 - Protect a file against every write path (redirects, cp/mv/tee, in-place editors, chmod, git restores, Python file, descriptor and truncation APIs), matched after normalising and resolving the path; add a case per write path.
 - Evaluate an expression to its runtime value (concatenated literals, escapes, aliased imports) before validating it, and refuse what will not evaluate.
+- State in operator docs only what the code guarantees, checked against the code path including its failure, fallback and dry-run cases; a docs rewrite keeps every still-true section, field name and anchor.
 <!-- baseline:end -->
