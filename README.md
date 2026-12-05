@@ -38,7 +38,7 @@ Although the packaged image is designed for Unraid, the CLI also works on compat
 - Candidate history, extraction records, and delete audits live in a persistent SQLite database under `/config`.
 - Cleanup and extraction default to `DRY_RUN=true`; web reclaims have their own second dry-run switch.
 - The web action layer never reclaims `mismatch` or `different-content` groups, copies with unknown Radarr/Sonarr association, the keeper row, or a target that shares its own group's keeper Plex path. Keeper protection is per report group and compares Plex paths before `WEB_MEDIA_PATH_MAP` translation, so the keeper's file is protected on disk only while distinct Plex paths resolve to distinct files and no other Plex item lists the same file as a reclaimable copy. (A `different` hash bucket inside an `upgrade` group is only an annotation and protects nothing.)
-- Failed operations are reported and retried or left for review; there is no quarantine or undo after a successful delete.
+- Failed file operations are reported and retried or left for review; removing emptied directories is best effort, and a directory that cannot be removed is skipped without a report entry (only successful removals are reported). There is no quarantine or undo after a successful delete.
 
 No automated classifier can replace reviewing your own paths and reports. Keep both deletion switches in dry-run mode until the output matches your storage layout.
 
@@ -88,9 +88,9 @@ Open **Docker → Add Container**, select the `unraid-cache-cleaner` template, a
 - **WebUI port:** choose an unused host port if qBittorrent already publishes `8080`; the container's internal `WEB_PORT` can remain `8080`.
 - **Dry run:** leave `DRY_RUN=true`.
 
-The minimum cleanup configuration on Unraid's default bridge looks like this; replace the sample LAN address, published port, and credentials. If you deliberately put both containers on a shared custom network, `http://qbittorrent:8080` is valid instead.
+The minimum cleanup configuration on Unraid's default bridge looks like this; replace the sample LAN address, published port, and credentials. If you deliberately put both containers on a shared custom network, `http://qbittorrent:8080` is valid instead. These are container variables (template fields, or lines in a Docker env file):
 
-```bash
+```ini
 QBITTORRENT_URL=http://192.168.1.10:8080
 QBITTORRENT_USERNAME=admin
 QBITTORRENT_PASSWORD=change-me
@@ -121,9 +121,9 @@ Dry-run scans still update the persistent candidate observation window. That is 
 
 ### 4. Enable cleanup
 
-Only after the report contains nothing you need, change:
+Only after the report contains nothing you need, change the container variable:
 
-```bash
+```ini
 DRY_RUN=false
 ```
 
@@ -286,9 +286,9 @@ If `WATCH_PATHS` is empty, the service falls back to qBittorrent's default save 
 
 If your watch root also contains helper scripts, logs, or scratch folders that are not managed by qBittorrent, add them to `EXCLUDED_GLOBS`. Your patterns are merged with a built-in default list (`.DS_Store`, `*.part`, `*.!qB`, and other junk/temp patterns), so the defaults stay in effect and you only list your extras. Patterns without a slash match by basename. Patterns with a slash match against the full path inside the container.
 
-Example:
+Example container variable:
 
-```bash
+```ini
 EXCLUDED_GLOBS=/data/logs/*,/data/orphaned-files/*,find_duplicates.sh,rar_extractor.sh,video_folders.log
 ```
 
@@ -390,9 +390,9 @@ Treat `reclaimable` as eligible under the report's metadata rules, not as permis
 
 ### Radarr and Sonarr association
 
-Set both values for each service you want to use:
+Set both values for each service you want to use, as variables of the process that generates the report (container variables, or `export` them in a shell):
 
-```bash
+```ini
 RADARR_URL=http://192.168.1.10:7878
 RADARR_API_KEY=...
 SONARR_URL=http://192.168.1.10:8989
