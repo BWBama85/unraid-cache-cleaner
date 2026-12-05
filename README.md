@@ -98,7 +98,7 @@ WATCH_PATHS=/data
 DRY_RUN=true
 ```
 
-If scripts, logs, or unrelated data also live under the watch root, add them to `EXCLUDED_GLOBS` before starting. An annotated starter file is available at [`.env.example`](.env.example).
+If scripts, logs, or unrelated data also live under the watch root, add them to `EXCLUDED_GLOBS` before starting. Exclusions keep files out of orphan cleanup and archive discovery, but not out of an extraction's destination: an archive extracted in place overwrites a same-named file beside it, excluded or not, so with extraction enabled keep unrelated files out of directories where archives are unpacked. An annotated starter file is available at [`.env.example`](.env.example).
 
 <a id="4-review-the-run-report"></a>
 
@@ -326,7 +326,7 @@ Keep `/config` on durable storage. It contains:
 - `state.sqlite3` and its WAL/SHM sidecars: orphan first-seen times, cleanup actions, extraction claims/outputs, and web-reclaim audit history;
 - `last-run.json`: the latest qBittorrent cleanup report;
 - `plex-duplicates.json`: the latest Plex duplicate report;
-- `hash-cache.sqlite3` when content hashing is enabled; and
+- `hash-cache.sqlite3` (the default `HASH_CACHE_PATH`) when `HASH_MODE` is `partial` or `full` and `HASH_CACHE=true`; and
 - the duplicate-report regeneration lock sidecar.
 
 Losing `/config` resets the orphan observation history, extraction idempotency records, action history, reports, and hash cache. It does **not** preserve container environment variables, mounts, network settings, command, or port mappings; keep those in the Unraid container definition or your Docker configuration. For a consistent backup, stop the container and copy the whole `/config` directory, including SQLite sidecars.
@@ -399,7 +399,7 @@ SONARR_URL=http://192.168.1.10:8989
 SONARR_API_KEY=...
 ```
 
-Each configured integration annotates physical copies and records the relevant `*arr` file ID for drift-safe web reclaims. An unreachable service adds a warning and leaves that library's associations `unknown` rather than failing the Plex report.
+Each configured integration annotates physical copies and records the relevant `*arr` file ID that web reclaim deletes by. Before deleting, reclaim re-reads that ID and checks the live file's basename and size, not its full path or library item, so after restoring or reorganizing a library or its database, check the live ID's full path before confirming. An unreachable service adds a warning and leaves that library's associations `unknown` rather than failing the Plex report.
 
 | Association | Meaning | Web-action treatment |
 | --- | --- | --- |
