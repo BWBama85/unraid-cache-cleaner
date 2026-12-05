@@ -626,7 +626,7 @@ ghcr.io/bwbama85/unraid-cache-cleaner:vX.Y.Z
 ghcr.io/bwbama85/unraid-cache-cleaner:sha-<commit>
 ```
 
-`latest` follows every push to `main` and is not signed. The bundled Unraid template installs `:latest`, so it needs no edit per release; pin a release tag in the template yourself if you want fixed versions. Release tags are SemVer builds; tag signing began with `v1.1.0`. A registry tag can be moved, so pin the image digest when strict reproducibility matters. The current workflow builds the GitHub-hosted runner's Linux/amd64 image and does not declare a multi-platform build.
+`latest` moves with every push to `main` (those builds are not signed) and with every release tag (those builds are signed), so whether it verifies depends on which build last moved it. The bundled Unraid template installs `:latest`, so it needs no edit per release; pin a release tag in the template yourself if you want fixed versions. Release tags are SemVer builds; tag signing began with `v1.1.0`. A registry tag can be moved, so pin the image digest when strict reproducibility matters. The current workflow builds the GitHub-hosted runner's Linux/amd64 image and does not declare a multi-platform build.
 
 <a id="docker"></a>
 
@@ -821,7 +821,7 @@ The changelog is written by hand by default; `--auto-changelog` uses [`scripts/g
 
 ### Verify a signed release
 
-Tagged images from `v1.1.0` onward are signed keylessly with GitHub Actions OIDC. `latest` and `v1.0.0` are not signed. Verify a release tag with [cosign](https://docs.sigstore.dev/):
+Tagged images from `v1.1.0` onward are signed keylessly with GitHub Actions OIDC. `v1.0.0` is not signed, and `latest` is signed only while it points at a release build; verify a release tag or digest for a predictable result. Verify a release tag with [cosign](https://docs.sigstore.dev/):
 
 ```bash
 cosign verify \
