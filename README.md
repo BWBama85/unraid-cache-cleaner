@@ -400,14 +400,14 @@ Each configured integration annotates physical copies and records the relevant `
 
 | Association | Meaning | Web-action treatment |
 | --- | --- | --- |
-| `tracked` | Radarr/Sonarr tracks the exact file | Reclaim through that service's API so it does not immediately replace the file |
+| `tracked` | The copy matched a Radarr/Sonarr file under the rules below | Reclaim through that service's API so it does not immediately replace the file |
 | `untracked` | Radarr confidently identified a redundant movie copy it does not track | Eligible for mapped filesystem reclaim |
 | `unknown` | Tracking state could not be proved | Never auto-reclaimed |
 
 The movie and episode joins are intentionally different:
 
 - **Radarr movies:** Plex TMDB IDs anchor the movie match; a copy whose basename matches the tracked file unambiguously is `tracked`, while other copies in that confidently matched movie can be `untracked`.
-- **Sonarr episodes:** matching is by tracked filename. A copy that matches unambiguously is `tracked`; every other copy remains `unknown`. The report never labels a TV copy `untracked`.
+- **Sonarr episodes:** matching is by tracked filename, across Sonarr's whole library rather than one series, so two series with an identically named episode file can be matched to each other's file. Before a live episode reclaim, check that the recorded Sonarr file ID's full path is the episode you mean when filenames can coincide across series. A copy that matches unambiguously is `tracked`; every other copy remains `unknown`. The report never labels a TV copy `untracked`.
 
 In both, a tracked basename that more than one logical copy in the group shares cannot by itself identify a copy, so a copy matched only that way stays `unknown`; a stacked copy with another, uniquely matched part is still `tracked`. A reclaim of a `tracked` copy needs a usable, revalidated `*arr` file ID for every physical part of it, including a sibling part that did not match; if any part lacks one, the request for that copy is refused before anything is deleted.
 
@@ -519,11 +519,11 @@ Before a web reclaim can succeed:
 5. Leave `unknown` copies for manual review; Sonarr's unmatched episode copies are always unknown.
 6. Set `WEB_ACTIONS_DRY_RUN=false` only when you intend the confirmation step or JSON request to delete real media.
 
-The action service resolves every submitted `{rating_key, part_id}` against a freshly loaded server-side report. It refuses a stale report timestamp, a group with no keeper record in that report, the keeper itself, a target whose Plex path equals the keeper's, `mismatch`, `different-content`, `unknown` associations, malformed parts, and, for filesystem reclaim, paths with no `WEB_MEDIA_PATH_MAP` mapping (tracked deletes go through the `*arr` API and need no map). Keeper paths are compared within the target's own group only, as Plex reports them, before `WEB_MEDIA_PATH_MAP` translation. If two Plex prefixes map to the same cleaner directory, verify that distinct Plex paths in a group resolve to distinct files; and if two Plex items reference the same file, it can be one item's keeper and the other's reclaimable copy, so check other items that reference a file before reclaiming it live. The keeper is also checked as a record in the report, not as a file on disk: if the keeper file has gone since the report was generated, a redundant copy can still be deleted, so regenerate the report after moving or removing media. The live checks below apply to each deletion target. Client-supplied paths, sizes, associations, and backends are never trusted.
+For both the browser preview and confirmation and the JSON API, the action service resolves every submitted `{rating_key, part_id}` against the server's report provider, which caches the parsed report keyed by the file's modification time and size: after restoring or replacing a report with one of the same size and modification time, restart the web process, or an earlier snapshot (and its `generated_at`) can still be accepted. It refuses a stale report timestamp, a group with no keeper record in that report, the keeper itself, a target whose Plex path equals the keeper's, `mismatch`, `different-content`, `unknown` associations, malformed parts, and, for filesystem reclaim, paths with no `WEB_MEDIA_PATH_MAP` mapping (tracked deletes go through the `*arr` API and need no map). Keeper paths are compared within the target's own group only, as Plex reports them, before `WEB_MEDIA_PATH_MAP` translation. If two Plex prefixes map to the same cleaner directory, verify that distinct Plex paths in a group resolve to distinct files; and if two Plex items reference the same file, it can be one item's keeper and the other's reclaimable copy, so check other items that reference a file before reclaiming it live. The keeper is also checked as a record in the report, not as a file on disk: if the keeper file has gone since the report was generated, a redundant copy can still be deleted, so regenerate the report after moving or removing media. The live checks below apply to each deletion target. Client-supplied paths, sizes, associations, and backends are never trusted.
 
 - **Tracked copy:** the saved Radarr/Sonarr file ID is fetched immediately before delete; a missing ID, changed basename, or changed positive size is refused with a regenerate hint.
 - **Stacked tracked copy:** all parts are prevalidated before any delete, but the Radarr/Sonarr DELETE requests then run sequentially and cannot be rolled back. If a later request fails, earlier parts remain deleted and the partial result is audited.
-- **Untracked filesystem copy:** every part must resolve below a configured media root and still be a regular, non-symlink file of the expected size.
+- **Untracked filesystem copy:** every part must resolve below a configured media root and be a regular, non-symlink file of the expected size when it is validated. Staging then renames each part by pathname without rechecking it, so a file that replaces a validated part in between is renamed and purged; keep target files and their parent directories stable while a live reclaim runs.
 - **Stacked filesystem copy:** all parts are validated, renamed to in-place `.uncc-reclaim` siblings, and only then unlinked. A staging failure prevents the purge and attempts a rollback, but the rollback is best effort: if a part cannot be renamed back (for example, another process recreated its original path), it stays as an audited staging sibling for reconciliation.
 - **Reserved suffix:** `.uncc-reclaim` is a reserved filename suffix in every mapped media root. Startup recovery acts on any regular file with that suffix, whether or not a reclaim created it, so check the mapped roots for existing `*.uncc-reclaim` files before enabling actions.
 - **Recovery:** on every web start with actions enabled, `WEB_ACTION_TOKEN` set and `WEB_MEDIA_PATH_MAP` set, the server sweeps the mapped media roots for leftover `*.uncc-reclaim` siblings. If a file exists at the original path, the sibling is treated as a completed delete's residue and removed; this checks only that the path exists, not its content, so after a rollback collision (another process recreated the original path) inspect both files before a live restart. If the original is missing, the audit trail decides: when it shows the enclosing reclaim committed, the sibling is removed; otherwise it is renamed back to its original path. `WEB_ACTIONS_DRY_RUN` suppresses both removals, but not the rename back. Anything ambiguous (a symlink, or a name too long to reconstruct) is left in place and logged. These appear in the action history as `web-reclaim:reconcile` rows.
@@ -540,7 +540,7 @@ curl -X POST http://192.168.1.10:8090/api/reclaim \
   -d '{"report_generated_at": 1720000000.0, "targets": [{"rating_key": "900", "part_id": 2}]}'
 ```
 
-Replace `report_generated_at`, `rating_key`, and `part_id` with values from the current `/api/report` or `plex-duplicates.json`. A stale timestamp is intentionally refused with `409`. The web process caches the parsed report keyed by the file's modification time and size, so after restoring or replacing a report with one of the same size and modification time, restart the web process so it reads the new file.
+Replace `report_generated_at`, `rating_key`, and `part_id` with values from the current `/api/report` or `plex-duplicates.json`. A stale timestamp is intentionally refused with `409`. (See the report-cache note above.)
 
 ### Web exposure and authentication
 
@@ -555,7 +555,7 @@ The built-in server has no native TLS, multi-user accounts, or password database
 - Report and action-history views expose absolute media paths and sizes. They are LAN-readable by default; enable `WEB_ACTION_REPORT_AUTH=true` and `WEB_ACTION_HISTORY_AUTH=true` to gate both behind the reclaim credential.
 - The read-view auth switches fail closed when actions or the token are missing: the gated views return `403` to everyone, and the server logs a startup warning naming the misconfiguration, so check the log when a report or history view is unexpectedly locked. `/healthz` remains unauthenticated but is still subject to the Host allow-list.
 
-`WEB_ACTION_INLINE_SCRIPT=true` adds nonce-authorized progressive enhancement: select-all/live totals on the reclaim form and live regeneration-status polling. All browser flows continue to work without JavaScript.
+`WEB_ACTION_INLINE_SCRIPT=true` adds nonce-authorized progressive enhancement: select-all/live totals on the reclaim form, which makes no `fetch` or XHR requests, and live regeneration-status polling. Only the in-flight regeneration status page gains a scoped `connect-src 'self'` so its poll can `fetch`; every other page keeps the strict policy. All browser flows continue to work without JavaScript.
 
 <a id="regenerating-the-report-from-the-browser"></a>
 
@@ -826,6 +826,8 @@ cosign verify \
   --certificate-identity-regexp "(?i)^https://github\.com/BWBama85/unraid-cache-cleaner/\.github/workflows/publish\.yml@refs/tags/v" \
   ghcr.io/bwbama85/unraid-cache-cleaner:vX.Y.Z
 ```
+
+A successful verification prints the signed claims and exits `0`; an unsigned image, a tampered one, or one not signed by this repository's publish workflow fails with a nonzero exit.
 
 ## Development
 
