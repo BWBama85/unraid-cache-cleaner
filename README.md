@@ -34,7 +34,7 @@ Although the packaged image is designed for Unraid, the CLI also works on compat
 - An untracked file must pass both the persistent orphan grace period and the minimum file-age check before it is eligible. The grace period follows the path, not the file: as long as the path stays a candidate across scans its first-seen time is kept, and the age check uses the current file's mtime, so a file with an old mtime that replaces an orphan at the same path can be deleted without a fresh grace window. Age, torrent protection, and symlink filtering are all checked when the scan runs; cleanup then unlinks the eligible pathname without rechecking its identity, mtime, or torrent membership, so a file, or a symlink to an existing target, that replaces it between the scan and the delete can be removed too. (A replacement directory or a dangling symlink is reported as failed or missing and left alone.) The delete also resolves the file's parent directories again, so if a parent is replaced by a symlink in that window, a file outside the watch root can be deleted: keep the directory tree under a watch root stable while live cleanup runs.
 - Candidate history, extraction records, and delete audits live in a persistent SQLite database under `/config`.
 - Cleanup and extraction default to `DRY_RUN=true`; web reclaims have their own second dry-run switch.
-- The web action layer never reclaims `mismatch` or `different-content` groups, copies with unknown Radarr/Sonarr association, the keeper row, or a target that shares the keeper's Plex path. Keeper paths are compared before `WEB_MEDIA_PATH_MAP` translation, so the keeper's file is protected on disk only while distinct Plex paths resolve to distinct files. (A `different` hash bucket inside an `upgrade` group is only an annotation and protects nothing.)
+- The web action layer never reclaims `mismatch` or `different-content` groups, copies with unknown Radarr/Sonarr association, the keeper row, or a target that shares its own group's keeper Plex path. Keeper protection is per report group and compares Plex paths before `WEB_MEDIA_PATH_MAP` translation, so the keeper's file is protected on disk only while distinct Plex paths resolve to distinct files and no other Plex item lists the same file as a reclaimable copy. (A `different` hash bucket inside an `upgrade` group is only an annotation and protects nothing.)
 - Failed operations are reported and retried or left for review; there is no quarantine or undo after a successful delete.
 
 No automated classifier can replace reviewing your own paths and reports. Keep both deletion switches in dry-run mode until the output matches your storage layout.
@@ -484,7 +484,7 @@ Core routes are:
 | `/actions/unlock` | POST | Mint a browser unlock session for gated read views |
 | `/actions/rescan`, `/api/rescan` | GET, HEAD, POST | Regeneration status or authorized trigger |
 
-Mutation routes are unavailable unless the action layer is enabled: with actions off, `POST /api/reclaim` and the other mutation routes return `405`. `POST /api/rescan` returns `202` (started), `409` (already running), or `403` (rejected token); `POST /api/reclaim` refuses a missing or wrong token. Regeneration routes additionally require Plex credentials. A missing, malformed, or not-yet-generated report renders an empty state rather than causing a server error.
+Mutation routes are unavailable unless the action layer is enabled: with actions off, `POST /api/reclaim` and the other mutation routes return `405`. `POST /api/rescan` returns `202` (started), `409` (already running), `403` (rejected token), or `503` when actions are enabled but the web process has no Plex credentials; `POST /api/reclaim` refuses a missing or wrong token. Regeneration routes additionally require Plex credentials. A missing, malformed, or not-yet-generated report renders an empty state rather than causing a server error.
 
 `/healthz` proves only that the optional HTTP listener is answering. It does not prove qBittorrent connectivity, successful cleanup cycles, or report freshness, and the image does not define a Docker `HEALTHCHECK`.
 
@@ -519,7 +519,7 @@ Before a web reclaim can succeed:
 5. Leave `unknown` copies for manual review; Sonarr's unmatched episode copies are always unknown.
 6. Set `WEB_ACTIONS_DRY_RUN=false` only when you intend the confirmation step or JSON request to delete real media.
 
-The action service resolves every submitted `{rating_key, part_id}` against a freshly loaded server-side report. It refuses a stale report timestamp, a group with no keeper record in that report, the keeper itself, a target whose Plex path equals the keeper's, `mismatch`, `different-content`, `unknown` associations, malformed parts, and, for filesystem reclaim, paths with no `WEB_MEDIA_PATH_MAP` mapping (tracked deletes go through the `*arr` API and need no map). Keeper paths are compared as Plex reports them, before `WEB_MEDIA_PATH_MAP` translation, so if two Plex prefixes map to the same cleaner directory, verify that distinct Plex paths in a group resolve to distinct files. The keeper is also checked as a record in the report, not as a file on disk: if the keeper file has gone since the report was generated, a redundant copy can still be deleted, so regenerate the report after moving or removing media. The live checks below apply to each deletion target. Client-supplied paths, sizes, associations, and backends are never trusted.
+The action service resolves every submitted `{rating_key, part_id}` against a freshly loaded server-side report. It refuses a stale report timestamp, a group with no keeper record in that report, the keeper itself, a target whose Plex path equals the keeper's, `mismatch`, `different-content`, `unknown` associations, malformed parts, and, for filesystem reclaim, paths with no `WEB_MEDIA_PATH_MAP` mapping (tracked deletes go through the `*arr` API and need no map). Keeper paths are compared within the target's own group only, as Plex reports them, before `WEB_MEDIA_PATH_MAP` translation. If two Plex prefixes map to the same cleaner directory, verify that distinct Plex paths in a group resolve to distinct files; and if two Plex items reference the same file, it can be one item's keeper and the other's reclaimable copy, so check other items that reference a file before reclaiming it live. The keeper is also checked as a record in the report, not as a file on disk: if the keeper file has gone since the report was generated, a redundant copy can still be deleted, so regenerate the report after moving or removing media. The live checks below apply to each deletion target. Client-supplied paths, sizes, associations, and backends are never trusted.
 
 - **Tracked copy:** the saved Radarr/Sonarr file ID is fetched immediately before delete; a missing ID, changed basename, or changed positive size is refused with a regenerate hint.
 - **Stacked tracked copy:** all parts are prevalidated before any delete, but the Radarr/Sonarr DELETE requests then run sequentially and cannot be rolled back. If a later request fails, earlier parts remain deleted and the partial result is audited.
@@ -540,7 +540,7 @@ curl -X POST http://192.168.1.10:8090/api/reclaim \
   -d '{"report_generated_at": 1720000000.0, "targets": [{"rating_key": "900", "part_id": 2}]}'
 ```
 
-Replace `report_generated_at`, `rating_key`, and `part_id` with values from the current `/api/report` or `plex-duplicates.json`. A stale timestamp is intentionally refused with `409`.
+Replace `report_generated_at`, `rating_key`, and `part_id` with values from the current `/api/report` or `plex-duplicates.json`. A stale timestamp is intentionally refused with `409`. The web process caches the parsed report keyed by the file's modification time and size, so after restoring or replacing a report with one of the same size and modification time, restart the web process so it reads the new file.
 
 ### Web exposure and authentication
 
@@ -579,7 +579,7 @@ curl http://192.168.1.10:8090/api/rescan \
 
 ### Action history
 
-`GET /actions` renders recent `web-reclaim:*` rows; `GET /api/actions` returns them as `{available, actions}`. They show the time, backend, status, bytes, original path, and detail for real reclaims and reconciliation. Preview-only dry runs and validation refusals are not recorded as deletes. The reader reuses one long-lived, query-only SQLite connection and caps results at 200; a missing or legacy database returns `available: false`.
+`GET /actions` renders recent `web-reclaim:*` rows, newest first; `GET /api/actions` returns them as `{available, actions}`. History stays readable after you turn actions off: with `WEB_ENABLE_ACTIONS=false` and `WEB_ACTION_HISTORY_AUTH=false`, the existing audit can still be inspected (with history auth on, the view needs actions and a token, so it is locked while actions are off). They show the time, backend, status, bytes, original path, and detail for real reclaims and reconciliation. Preview-only dry runs and validation refusals are not recorded as deletes. The reader reuses one long-lived, query-only SQLite connection and caps results at 200; a missing or legacy database returns `available: false`.
 
 ## RAR Extraction
 
@@ -764,7 +764,7 @@ The optional `/healthz` route only checks HTTP-listener liveness. It does not va
 | Web request by hostname returns 403 | Add the hostname, without a scheme, to `WEB_ALLOWED_HOSTS`; direct IP and localhost are accepted automatically |
 | Reverse-proxied browser POST returns 403 | Add the external `https://host[:port]` origin to `WEB_ALLOWED_ORIGINS` |
 | Viewer is empty or stale | Run/schedule `plex-duplicates`; page GETs do not regenerate reports |
-| Regenerate button/routes are absent | Enable actions and provide the web process with `PLEX_URL` and `PLEX_TOKEN` |
+| Regenerate button is absent, or `POST /api/rescan` returns `503` | Enable actions and provide the web process with `PLEX_URL` and `PLEX_TOKEN` |
 | Hashing is skipped or shows `unhashable` | Verify the exact Plex-path-to-cleaner-path map, media mount, read permission, current file size, regular-file type, and stacked layout |
 | Extraction remains deferred | Check archive age, first volume, integrity, and—in integrated mode—qBittorrent completion state |
 | Permission denied | Confirm `/config` and every mutating target are read/write; hashing alone only needs media read access |
@@ -773,13 +773,13 @@ The optional `/healthz` route only checks HTTP-listener liveness. It does not va
 
 ### Diagnostic scripts
 
-The repository contains three host-side scripts, not copied into the container image. `inspect-mounts.sh` and `diagnose-unraid.sh` are read-only toward watched media. `fresh-check.sh` runs the container's own `scan` and refuses only when it reads a false `DRY_RUN`: if that lookup fails on a container set to `DRY_RUN=false`, it can run a live scan and delete eligible files. When you need a guaranteed preview, use the one-shot `docker run --rm ... -e DRY_RUN=true ... scan` command under [Docker service](#docker-service) instead. Clone/download the repository on the Unraid host, then run them from `scripts/`. The example requires host `git`; `fresh-check.sh` also requires host `python3` and updates the cleaner's dry-run state/report.
+The repository contains three host-side scripts, not copied into the container image. `inspect-mounts.sh` and `diagnose-unraid.sh` are read-only toward watched media. `fresh-check.sh` runs the container's own `scan`. It proceeds when the container's `DRY_RUN`, lowercased, is empty, `true`, `1`, `yes`, or `on`, treats a failed lookup as empty, and refuses any other value (including one with surrounding spaces, which the service itself would accept). So if the lookup fails on a container set to `DRY_RUN=false`, it can run a live scan and delete eligible files. When you need a guaranteed preview, use the one-shot `docker run --rm ... -e DRY_RUN=true ... scan` command under [Docker service](#docker-service) instead. Clone/download the repository on the Unraid host, then run them from `scripts/`. The example requires host `git`; `fresh-check.sh` also requires host `python3` and updates the cleaner's dry-run state/report.
 
 | Script | Purpose |
 | --- | --- |
 | `inspect-mounts.sh` | Compare cleaner/qBittorrent networks and `/data` host sources |
 | `diagnose-unraid.sh` | Compare current qBittorrent torrents with delete actions in an existing cleanup report |
-| `fresh-check.sh` | Force a fresh scan, summarize would-delete paths, and inspect hardlink counts. It runs the container's own `scan`, so it inherits the container's `DRY_RUN`; it refuses when it reads a false value, but treats a failed or empty lookup as dry-run. For a guaranteed preview use the one-shot `docker run --rm ... -e DRY_RUN=true ... scan` example under [Docker service](#docker-service) |
+| `fresh-check.sh` | Force a fresh scan, summarize would-delete paths, and inspect hardlink counts. It runs the container's own `scan`, so it inherits the container's `DRY_RUN`; it proceeds on an empty, `true`, `1`, `yes`, or `on` value (lowercased), treats a failed lookup as empty, and refuses anything else. For a guaranteed preview use the one-shot `docker run --rm ... -e DRY_RUN=true ... scan` example under [Docker service](#docker-service) |
 
 ```bash
 git clone https://github.com/BWBama85/unraid-cache-cleaner.git
