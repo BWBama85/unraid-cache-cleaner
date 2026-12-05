@@ -31,7 +31,7 @@ Although the packaged image is designed for Unraid, the CLI also works on compat
 - Multi-file torrent directories are protected as units. With the default parent-protection option, a single-file torrent below a watch root protects its parent directory too.
 - Symlinks found below a watch root are never followed or deleted, built-in temporary-file globs are always excluded, and operator globs are additive. A configured watch root that is itself a symlink to a directory is followed, so check where each root really resolves.
 - Any file under `WATCH_PATHS` that is not tracked, protected, or excluded becomes an orphan candidate—even if it was never a torrent—so do not aim the cleaner at a mixed-use directory without exclusions. That includes a Plex library: keep library paths outside the watch roots, or exclude their contents with a descendant glob such as `/data/library/*` in `EXCLUDED_GLOBS`, or cleanup can delete library media with `DRY_RUN=false`. A bare directory path (`/data/library`) excludes nothing below it: globs match file paths and basenames, not directories.
-- An untracked file must pass both the persistent orphan grace period and the minimum file-age check before it is eligible. The grace period follows the path, not the file: as long as the path stays a candidate across scans its first-seen time is kept, and the age check uses the current file's mtime, so a file with an old mtime that replaces an orphan at the same path can be deleted without a fresh grace window. Age, torrent protection, and symlink filtering are all checked when the scan runs; cleanup then unlinks the eligible pathname without rechecking its identity, type, mtime, or torrent membership, so anything that replaces it between the scan and the delete is removed too.
+- An untracked file must pass both the persistent orphan grace period and the minimum file-age check before it is eligible. The grace period follows the path, not the file: as long as the path stays a candidate across scans its first-seen time is kept, and the age check uses the current file's mtime, so a file with an old mtime that replaces an orphan at the same path can be deleted without a fresh grace window. Age, torrent protection, and symlink filtering are all checked when the scan runs; cleanup then unlinks the eligible pathname without rechecking its identity, mtime, or torrent membership, so a file, or a symlink to an existing target, that replaces it between the scan and the delete can be removed too. (A replacement directory or a dangling symlink is reported as failed or missing and left alone.)
 - Candidate history, extraction records, and delete audits live in a persistent SQLite database under `/config`.
 - Cleanup and extraction default to `DRY_RUN=true`; web reclaims have their own second dry-run switch.
 - `mismatch` and `different-content` groups, the selected keeper, and copies with unknown Radarr/Sonarr association are never reclaimed by the web action layer. (A `different` hash bucket inside an `upgrade` group is only an annotation and protects nothing.)
@@ -131,7 +131,7 @@ Restart the container and continue monitoring `/config/last-run.json`. RAR extra
 
 ## The Path-Mapping Rule
 
-qBittorrent returns Linux paths such as `/data/Movie/file.mkv`. The cleaner must see that content at the **same path inside its own container**. The host directory may be any location, but both containers must mount the same underlying data and use the same in-container target:
+qBittorrent returns Linux paths such as `/data/Movie/file.mkv`. The cleaner must see that content at the **same path inside its own container**, and each watch root must contain the whole of every torrent's content directory: a torrent is protected only when its reported path lies within a watch root. A watch root nested inside a torrent (for example `WATCH_PATHS=/data/Show/Season1` for a torrent whose content path is `/data/Show`) does not protect that torrent's files, so they can be deleted once they pass the thresholds. Watch the download directory itself, not a folder inside a torrent. The host directory may be any location, but both containers must mount the same underlying data and use the same in-container target:
 
 ```text
 qBittorrent:  /mnt/cache/downloads  ->  /data
@@ -483,7 +483,7 @@ Core routes are:
 | `/actions/unlock` | POST | Mint a browser unlock session for gated read views |
 | `/actions/rescan`, `/api/rescan` | GET, HEAD, POST | Regeneration status or authorized trigger |
 
-Mutation routes are unavailable unless the action layer is enabled. Regeneration routes additionally require Plex credentials. A missing, malformed, or not-yet-generated report renders an empty state rather than causing a server error.
+Mutation routes are unavailable unless the action layer is enabled: with actions off, `POST /api/reclaim` and the other mutation routes return `405`. `POST /api/rescan` returns `202` (started), `409` (already running), or `403` (rejected token); `POST /api/reclaim` refuses a missing or wrong token. Regeneration routes additionally require Plex credentials. A missing, malformed, or not-yet-generated report renders an empty state rather than causing a server error.
 
 `/healthz` proves only that the optional HTTP listener is answering. It does not prove qBittorrent connectivity, successful cleanup cycles, or report freshness, and the image does not define a Docker `HEALTHCHECK`.
 
@@ -524,6 +524,7 @@ The action service resolves every submitted `{rating_key, part_id}` against a fr
 - **Stacked tracked copy:** all parts are prevalidated before any delete, but the Radarr/Sonarr DELETE requests then run sequentially and cannot be rolled back. If a later request fails, earlier parts remain deleted and the partial result is audited.
 - **Untracked filesystem copy:** every part must resolve below a configured media root and still be a regular, non-symlink file of the expected size.
 - **Stacked filesystem copy:** all parts are validated, renamed to in-place `.uncc-reclaim` siblings, and only then unlinked. A staging failure prevents the purge and attempts a rollback, but the rollback is best effort: if a part cannot be renamed back (for example, another process recreated its original path), it stays as an audited staging sibling for reconciliation.
+- **Reserved suffix:** `.uncc-reclaim` is a reserved filename suffix in every mapped media root. Startup recovery acts on any regular file with that suffix, whether or not a reclaim created it, so check the mapped roots for existing `*.uncc-reclaim` files before enabling actions.
 - **Recovery:** on every web start with actions enabled, `WEB_ACTION_TOKEN` set and `WEB_MEDIA_PATH_MAP` set, the server sweeps the mapped media roots for leftover `*.uncc-reclaim` siblings. If a file exists at the original path, the sibling is treated as a completed delete's residue and removed; this checks only that the path exists, not its content, so after a rollback collision (another process recreated the original path) inspect both files before a live restart. If the original is missing, the audit trail decides: when it shows the enclosing reclaim committed, the sibling is removed; otherwise it is renamed back to its original path. `WEB_ACTIONS_DRY_RUN` suppresses both removals, but not the rename back. Anything ambiguous (a symlink, or a name too long to reconstruct) is left in place and logged. These appear in the action history as `web-reclaim:reconcile` rows.
 - **Audit:** real deletes and partial failures are recorded in `state.sqlite3`, best effort: the record is written after the delete, and a full or locked database is logged and does not undo it, so a deletion missing from the history may be in the web process log. Successful filesystem deletion has no quarantine or undo.
 
@@ -547,9 +548,9 @@ The built-in server has no native TLS, multi-user accounts, or password database
 - The Python default bind is loopback. The Unraid/example configuration binds all interfaces.
 - IP-literal and `localhost` Host headers are accepted. Any hostname such as `tower.local` must appear in `WEB_ALLOWED_HOSTS`; hostnames from `WEB_ALLOWED_ORIGINS` are also admitted.
 - A browser form must carry a matching `Origin`, or, when `Origin` is missing, a same-origin `Referer`. On a non-loopback bind a form with neither is refused; on a loopback bind it is tolerated. A token-authenticated JSON request may omit `Origin`, but one it sends must match.
-- A browser mutation on a non-loopback bind must therefore be same-origin. Behind a TLS-terminating reverse proxy, add the external origin such as `https://media.example.com` to `WEB_ALLOWED_ORIGINS`.
+- With `WEB_ALLOWED_ORIGINS` empty, that origin must be the request's own direct HTTP origin. A non-empty `WEB_ALLOWED_ORIGINS` replaces that comparison: every listed origin is trusted for browser mutations (still subject to the credential and Host checks), whichever host the request was addressed to. Behind a TLS-terminating reverse proxy, add the external origin such as `https://media.example.com`.
 - `X-Forwarded-*` headers are not trusted for Host/origin decisions.
-- Service clients refuse redirects to another host and HTTPS-to-HTTP downgrades so qBittorrent cookies, Plex tokens, and Radarr/Sonarr API keys stay on the configured host. `HTTP_MAX_ATTEMPTS` retries only GET/HEAD reads; qBittorrent login POSTs and Radarr/Sonarr DELETEs are never retried automatically.
+- Service clients refuse redirects to another host, so qBittorrent cookies, Plex tokens, and Radarr/Sonarr API keys stay on the configured host. HTTPS is enforced through a redirect chain only when the configured base URL is `https://`: with an `http://` base, a same-host chain may move between HTTP and HTTPS. Configure HTTPS base URLs where the service supports them. `HTTP_MAX_ATTEMPTS` retries only GET/HEAD reads; qBittorrent login POSTs and Radarr/Sonarr DELETEs are never retried automatically.
 - Report and action-history views expose absolute media paths and sizes. They are LAN-readable by default; enable `WEB_ACTION_REPORT_AUTH=true` and `WEB_ACTION_HISTORY_AUTH=true` to gate both behind the reclaim credential.
 - The read-view auth switches fail closed when actions or the token are missing. `/healthz` remains unauthenticated but is still subject to the Host allow-list.
 
@@ -597,8 +598,8 @@ EXTRACT_ENABLED=true DRY_RUN=false WATCH_PATHS=/data unraid-cache-cleaner extrac
 - Extraction is off by default and honors the main `DRY_RUN` switch. A dry run reports `would_extract` and writes no archive output.
 - Successful archives are recorded in SQLite so later cycles do not extract them again. Identity-aware claims in the shared SQLite store keep a standalone `extract` process and `service` from doing the same work concurrently, provided both use the same `STATE_DB_PATH`. A claim expires after two hours (7,200 seconds): if testing and extracting one archive takes longer, another process can claim it and extract into the same destination.
 - Recorded outputs are protected as exact paths in the current cleanup cycle and for `EXTRACT_PROTECT_SECONDS` afterward (24 hours by default), giving Radarr/Sonarr time to import them without protecting an entire watch root.
-- `name.partNN.rar` and legacy `name.rar` + `name.rNN` sets are treated as one archive. A missing first volume, failed integrity test, or unsettled set is deferred, and reconsidered on a later cycle if it is still there. Deferring does not protect the archive's volumes from cleanup: an untracked archive that meets the cleanup thresholds can be deleted in the same live scan.
-- The integrity test is `lsar -test`, using the `lsar` that sits beside `EXTRACT_TOOL`. When no such binary is available (possible on a source install; the image has it), the test is skipped and passes, so a dry run's `would_extract` then says nothing about integrity and a live run finds corruption only while extracting.
+- `name.partNN.rar` and legacy `name.rar` + `name.rNN` sets are treated as one archive. A failed integrity test or an unsettled set is deferred, and reconsidered on a later cycle if it is still there; a set with no first volume is not picked up at all until the first volume appears. Deferring does not protect the archive's volumes from cleanup: an untracked archive that meets the cleanup thresholds can be deleted in the same live scan.
+- The integrity test is `lsar -test`, using the `lsar` beside `EXTRACT_TOOL`, whose name is derived by replacing a trailing `unar` in the tool's basename. The test is skipped and passes when no name can be derived (an `EXTRACT_TOOL` wrapper whose basename does not end in `unar`) or the derived executable cannot be found (possible on a source install), so a dry run's `would_extract` then says nothing about integrity and a live run finds corruption only while extracting.
 - Integrated `scan`/`service` also defers archives beneath a torrent that qBittorrent reports as incomplete, when that torrent's content path is below a watch root. A torrent whose content path is the watch root itself is not used for this check (it would defer the whole root); archives there rely on the other checks below. Standalone `extract` has no qBittorrent client; it relies on explicit `WATCH_PATHS`, `EXTRACT_MIN_AGE_SECONDS`, first-volume detection, and the integrity test.
 - `unar` runs in place with force-overwrite enabled and recursive extraction of nested archives disabled. Archive members are listed afterwards, during bookkeeping, so nested output paths are recorded precisely. When the member list cannot be read, outputs are found by comparing each file's size and mtime before and after, and an overwritten file whose size and mtime come out unchanged is not recorded, so it is not protected. A dry run stops before either step, so its output does not show which existing files an archive would overwrite: if collisions matter, compare the archive's member list (`lsar <archive>`) with the destination directory yourself before a live run.
 - `EXTRACT_OWNER=99:100` performs a best-effort chown of produced files for the common Unraid `nobody:users` ownership. It does not change the container process user.
@@ -651,7 +652,16 @@ The `--network media` example assumes qBittorrent is on the same user-defined Do
 
 To expose the optional web UI from `service`, set `WEB_ENABLED=true` in the env file (`.env.example` ships it `false`), add `-p 8090:8080`, and keep `WEB_BIND_ADDRESS=0.0.0.0`. Here `8090` is an arbitrary unused host port and `8080` must match `WEB_PORT` inside the container. Dockerfile `EXPOSE` metadata does not publish the port on its own.
 
-A minimal Compose service is equivalent:
+To run only the read-only report viewer, with no qBittorrent credentials or downloads mount, serve an existing report from `/config` with the `web` command:
+
+```bash
+docker run --rm -p 8080:8080 \
+  -e WEB_BIND_ADDRESS=0.0.0.0 \
+  -v /mnt/user/appdata/unraid-cache-cleaner:/config \
+  ghcr.io/bwbama85/unraid-cache-cleaner:latest web
+```
+
+A minimal Compose service for the cleaner is equivalent to the `service` example above:
 
 ```yaml
 services:
@@ -813,7 +823,7 @@ Handled CLI outcomes are generally:
 | `2` | qBittorrent/Plex/`*arr` client error (also used by `argparse` for invalid CLI syntax) |
 | `3` | Runtime failure such as no usable watch root or failure to start standalone web |
 
-Standalone `extract` exits `0` even when archives failed or were deferred; a scheduler should read the `failed` and `deferred` counts in its `Extract complete` log summary. Invalid environment values and unexpected errors may exit nonzero with a traceback. Logs are the authoritative detail.
+Standalone `extract` exits `0` even when archives failed or were deferred; a scheduler should read the `failed` and `deferred` counts in its `Extract complete` log summary. A set with no first volume (only `movie.part02.rar`, say) is dropped during discovery and appears in neither count. Invalid environment values and unexpected errors may exit nonzero with a traceback. Logs are the authoritative detail.
 
 See [docs/architecture.md](docs/architecture.md) for component design, [CHANGELOG.md](CHANGELOG.md) for release history, and the [issue tracker](https://github.com/BWBama85/unraid-cache-cleaner/issues) for bugs and feature requests. Do not include API keys, tokens, passwords, or private media paths in public issues.
 
