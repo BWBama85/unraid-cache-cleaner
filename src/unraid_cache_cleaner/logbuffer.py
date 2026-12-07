@@ -5,6 +5,7 @@ from __future__ import annotations
 import collections
 import logging
 import re
+from urllib.parse import quote, quote_plus
 from typing import Deque, Iterable, List, Optional
 
 #: Upper bound on ``WEB_LOG_BUFFER_LINES``, so a typo cannot pin unbounded memory.
@@ -21,15 +22,19 @@ _URL_USERINFO = re.compile(r"(?<=://)[^/\s@'\"]+@")
 def _secret_forms(secrets: Iterable[str]) -> List[str]:
     """Each configured secret as written and trimmed, and as an exception message can quote
     it: the ``repr`` of the text, and of its UTF-8 and Latin-1 bytes (``http.client``
-    rejects a header value with a stray newline by quoting its Latin-1 bytes). Longest
-    first, so a longer form is replaced before a shorter one inside it."""
+    rejects a header value with a stray newline by quoting its Latin-1 bytes), and its URL-
+    and form-encoded spellings (the qBittorrent login posts the password form-encoded, and an
+    error can echo that body). Longest first, so a longer form is replaced before a shorter
+    one inside it."""
 
     forms = set()
     for secret in secrets:
         for value in (secret, secret.strip()):
             if not value:
                 continue
-            forms.update((value, repr(value)[1:-1]))
+            # As written, as repr quotes it, and URL- and form-encoded (a login form body or
+            # a URL echoed back in an error).
+            forms.update((value, repr(value)[1:-1], quote(value, safe=""), quote_plus(value)))
             for encoding in ("utf-8", "latin-1"):
                 try:
                     forms.add(repr(value.encode(encoding))[2:-1])

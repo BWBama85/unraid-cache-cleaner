@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import stat
 import secrets
 import sqlite3
 import threading
@@ -126,7 +127,9 @@ class _ReadOnlyStore:
         # database moved aside reads as unavailable, and one replaced at the path is reopened.
         try:
             st = os.stat(self._db_path)
-            identity: Optional[tuple] = (st.st_dev, st.st_ino)
+            # Only a regular file is a database: SQLite's open of a FIFO would block the reader
+            # (and the navigation check) with its lock held.
+            identity: Optional[tuple] = (st.st_dev, st.st_ino) if stat.S_ISREG(st.st_mode) else None
         except OSError:
             identity = None
         if self._conn is not None and identity == self._identity:

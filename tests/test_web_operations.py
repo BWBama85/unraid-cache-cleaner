@@ -342,6 +342,15 @@ class CleanupTests(_Tmp):
         replacement._connection.close()
         self.assertEqual([c["path"] for c in reader()["candidates"]], ["/data/b"])
 
+    def test_a_fifo_at_the_database_path_reads_as_unavailable_without_blocking(self) -> None:
+        os.mkfifo(self.db)
+        started = __import__("time").monotonic()
+        self.assertIsNone(CleanupStateReader(self.db)())
+        self.assertFalse(ExtractionLedgerReader(self.db).has_ledger_rows())
+        self.assertLess(__import__("time").monotonic() - started, 2)
+        ops = OperationsViewer(extraction_has_rows=ExtractionLedgerReader(self.db).has_ledger_rows)
+        self.assertFalse(ops.extraction_visible())
+
     def test_corrupt_db_reads_as_unavailable(self) -> None:
         self.db.write_bytes(b"not a sqlite database" * 100)
         self.assertIsNone(CleanupStateReader(self.db)())
@@ -952,6 +961,24 @@ class LogsPageTests(unittest.TestCase):
             self.assertNotIn(b"private", body)
             self.assertNotIn(b"it's", body)
             self.assertNotIn(b"it&#x27;s", body)
+
+    def test_a_form_encoded_password_echoed_in_an_error_is_redacted(self) -> None:
+        from urllib.parse import urlencode
+
+        password = "a+b c&d"
+        body = urlencode({"username": "admin", "password": password})
+        handler = RingBufferHandler(10, secrets=(password,))
+        try:
+            raise RuntimeError(f"qBittorrent login rejected: HTTP 400: {body}")
+        except RuntimeError:
+            record = _record("unraid_cache_cleaner.qbittorrent", logging.ERROR, "login failed")
+            record.exc_info = sys.exc_info()
+            handler.handle(record)
+        with _serve(OperationsViewer(log_buffer=handler, clock=lambda: NOW)) as base:
+            bodies = (_fetch(base + "/api/logs")[2], _fetch(base + "/logs")[2])
+        for out in bodies:
+            self.assertNotIn(b"a%2Bb+c%26d", out)
+            self.assertIn(b"password=[redacted]", out)
 
     def test_credentials_in_a_service_url_are_redacted(self) -> None:
         handler = RingBufferHandler(10, secrets=("app-password",))
