@@ -32,7 +32,7 @@ def file_report_provider(
     *,
     label: str = "Plex duplicate report",
     malformed: Optional[dict] = None,
-    validate: Optional[Callable[[dict], bool]] = None,
+    prepare: Optional[Callable[[dict], Optional[dict]]] = None,
 ) -> ReportProvider:
     """A provider that reads and parses the on-disk report at ``path``.
 
@@ -47,7 +47,8 @@ def file_report_provider(
     atomic writer bumps ``mtime`` on publish, so a fresh report is picked up on
     the next request.
 
-    ``validate`` rejects a JSON object without the expected shape, and ``malformed`` is
+    ``prepare`` turns a JSON object into the value to serve (``None`` when it lacks the
+    expected shape), once per version under the lock, and ``malformed`` is
     returned (a fresh copy per file version) for a file that is there but unusable, so a
     caller can tell it from a missing one. Each version is parsed, and warned about, once:
     one request populates the cache while concurrent ones wait for it, and a version is
@@ -55,7 +56,7 @@ def file_report_provider(
     replaced meanwhile cannot displace the current one.
     """
 
-    cache: dict = {}  # {"entry": ((mtime, size), Optional[dict])}
+    cache: dict = {}  # {"entry": ((dev, ino, mtime, size), Optional[dict]), "read_failed": key}
     # One reader populates the cache for a file version; concurrent requests wait and reuse
     # it, so a bad version is parsed, and warned about, once.
     populate = threading.Lock()
@@ -79,9 +80,18 @@ def file_report_provider(
                 entry = cache.get("entry")
                 if entry is not None and entry[0] == key:
                     return entry[1]
-                value, problem = _parse_report(fd)
-                if value is not None and validate is not None and not validate(value):
-                    value, problem = None, "does not have the expected shape"
+                try:
+                    value, problem = _parse_report(fd)
+                except OSError as exc:
+                    # A failed read says nothing about the content: not cached, so the next
+                    # request retries, and warned about once per version.
+                    if cache.get("read_failed") != key:
+                        cache["read_failed"] = key
+                        LOGGER.warning("%s at %s could not be read (%s); showing it as unavailable", label, path, exc)
+                    return None
+                if value is not None and prepare is not None:
+                    value = prepare(value)
+                    problem = None if value is not None else "does not have the expected shape"
                 if value is None and malformed is not None:
                     value = dict(malformed)
                 if not _still_current(path, stat):
@@ -146,7 +156,7 @@ def _open_regular(path: Path) -> Optional[Tuple[int, os.stat_result]]:
 
 def _parse_report(fd: int) -> Tuple[Optional[dict], Optional[str]]:
     """The report as a JSON object, or ``None`` and why it is not one (the caller decides
-    whether to warn)."""
+    whether to warn). A read that fails raises ``OSError``: it says nothing about the content."""
 
     try:
         os.set_blocking(fd, True)
@@ -154,8 +164,6 @@ def _parse_report(fd: int) -> Tuple[Optional[dict], Optional[str]]:
             text = handle.read()
     except UnicodeDecodeError:
         return None, "is not valid UTF-8"
-    except (OSError, ValueError):
-        return None, None
     try:
         data = json.loads(text)
     except (json.JSONDecodeError, ValueError, RecursionError):

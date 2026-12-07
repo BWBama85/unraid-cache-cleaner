@@ -29,7 +29,7 @@ from unraid_cache_cleaner.state import (  # noqa: E402
     StateStore,
 )
 from unraid_cache_cleaner.web import DuplicateReportServer, DuplicateReportViewer, OperationsViewer  # noqa: E402
-from unraid_cache_cleaner.web.operations import is_run_report  # noqa: E402
+from unraid_cache_cleaner.web.operations import validated_report  # noqa: E402
 from unraid_cache_cleaner.web.viewer import file_report_provider  # noqa: E402
 
 import test_extractor as tx  # noqa: E402
@@ -150,7 +150,7 @@ class CleanupTests(_Tmp):
     def _ops(self, now: float = NOW) -> OperationsViewer:
         return OperationsViewer(
             report=file_report_provider(
-                self.dir / "last-run.json", label="cleanup run report", malformed={}, validate=is_run_report
+                self.dir / "last-run.json", label="cleanup run report", malformed={}, prepare=validated_report
             ),
             cleanup_state=CleanupStateReader(self.db),
             orphan_grace_seconds=GRACE,
@@ -294,15 +294,48 @@ class CleanupTests(_Tmp):
                 self.assertIn("/data/x", html)
                 self.assertNotIn("Last run started", html)
 
-    def test_an_unchanged_report_is_validated_once(self) -> None:
-        from unraid_cache_cleaner.web import operations
+    def test_a_report_version_is_validated_once_even_under_concurrent_first_reads(self) -> None:
+        from unraid_cache_cleaner.web import operations, server
 
         (self.dir / "last-run.json").write_text(json.dumps(self.REPORT))
-        ops = self._ops()
+        config = mock.Mock(
+            report_path=self.dir / "last-run.json", state_db_path=self.db, orphan_grace_seconds=GRACE,
+            min_file_age_seconds=MIN_AGE, extract_enabled=False, extract_protect_seconds=PROTECT,
+        )
         with mock.patch.object(operations, "is_run_report", wraps=operations.is_run_report) as spy:
-            for _ in range(5):
-                self.assertTrue(ops.cleanup_api()["report_available"])
+            ops = server._default_operations(config)
+            start = threading.Barrier(8)
+            results = []
+
+            def read() -> None:
+                start.wait(5)
+                results.append(ops.cleanup_api()["report_available"])
+
+            threads = [threading.Thread(target=read) for _ in range(8)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(10)
+            for _ in range(3):
+                results.append(ops.cleanup_api()["report_available"])
+        self.assertEqual(results, [True] * 11)
         self.assertEqual(spy.call_count, 1)
+
+    def test_a_failed_read_is_retried_and_warned_once(self) -> None:
+        from unraid_cache_cleaner.web import viewer
+
+        report = self.dir / "last-run.json"
+        report.write_text(json.dumps(self.REPORT))
+        provider = file_report_provider(report, label="cleanup run report", malformed={}, prepare=validated_report)
+        real_parse = viewer._parse_report
+        with self.assertLogs("unraid_cache_cleaner.web", level="WARNING") as logs:
+            with mock.patch.object(viewer, "_parse_report", side_effect=OSError("I/O error")):
+                self.assertIsNone(provider())
+                self.assertIsNone(provider())
+            self.assertEqual(provider()["torrent_count"], 4)  # same metadata, read again
+        self.assertEqual(len(logs.output), 1, logs.output)
+        self.assertIn("could not be read", logs.output[0])
+        self.assertIs(viewer._parse_report, real_parse)
 
     def test_only_validated_report_fields_are_forwarded(self) -> None:
         extra = json.dumps(dict(self.REPORT, extra="EXTRA")).replace('"EXTRA"', "1e400")
@@ -404,7 +437,7 @@ class CleanupTests(_Tmp):
 
         report = self.dir / "last-run.json"
         report.write_text('{"a": 1}')
-        provider = file_report_provider(report, label="cleanup run report", malformed={}, validate=is_run_report)
+        provider = file_report_provider(report, label="cleanup run report", malformed={}, prepare=validated_report)
         real_parse = viewer._parse_report
 
         def parse_then_replace(fd):
@@ -426,7 +459,7 @@ class CleanupTests(_Tmp):
         report = self.dir / "last-run.json"
         report.write_text(json.dumps(CleanupTests.REPORT))
         os.utime(report, (NOW, NOW))
-        provider = file_report_provider(report, label="cleanup run report", malformed={}, validate=is_run_report)
+        provider = file_report_provider(report, label="cleanup run report", malformed={}, prepare=validated_report)
         self.assertEqual(provider()["torrent_count"], 4)
         replacement = self.dir / "next.json"
         replacement.write_text(json.dumps(dict(CleanupTests.REPORT, torrent_count=7)))
@@ -437,7 +470,7 @@ class CleanupTests(_Tmp):
 
     def test_a_restored_report_with_an_earlier_mtime_is_cached_and_warned_once(self) -> None:
         report = self.dir / "last-run.json"
-        provider = file_report_provider(report, label="cleanup run report", malformed={}, validate=is_run_report)
+        provider = file_report_provider(report, label="cleanup run report", malformed={}, prepare=validated_report)
         with self.assertLogs("unraid_cache_cleaner.web", level="WARNING") as logs:
             report.write_text('{"b": 2}')
             os.utime(report, (NOW + 10, NOW + 10))

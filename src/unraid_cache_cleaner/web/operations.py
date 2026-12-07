@@ -98,7 +98,7 @@ _REPORT_FIELDS = (
 _ACTION_FIELDS = ("path", "action", "status", "size", "message")
 
 
-def _validated_report(value: object) -> Optional[dict]:
+def validated_report(value: object) -> Optional[dict]:
     """The run report reduced to its validated fields, or ``None`` when it is not one."""
 
     if not is_run_report(value):
@@ -142,7 +142,6 @@ class OperationsViewer:
         self._extract_enabled = bool(extract_enabled)
         self._protect = int(extract_protect_seconds)
         self._clock = clock
-        self._report_memo: Optional[tuple] = None
 
     # -- nav predicates (must never raise) ------------------------------------ #
 
@@ -192,14 +191,9 @@ class OperationsViewer:
     def cleanup_api(self) -> dict:
         now = self._clock()
         raw = self._call(self._report, "cleanup run report")
-        # The provider returns the same object until the file changes, so validate (and copy)
-        # each version once, not on every poll.
-        memo = self._report_memo
-        if memo is not None and memo[0] is raw:
-            report = memo[1]
-        else:
-            report = _validated_report(raw)
-            self._report_memo = (raw, report)
+        # The provider serves a report already validated and reduced to its fields (once per
+        # file version, see ``validated_report``), or {} for a file that is there but unusable.
+        report = raw if isinstance(raw, dict) and raw else None
         state = self._call(self._cleanup_state, "cleanup state")
         state = state if isinstance(state, dict) else None
         candidates = [self._candidate(row, now) for row in (state or {}).get("candidates", [])]
@@ -208,7 +202,7 @@ class OperationsViewer:
             "available": report is not None and state is not None,
             "report_available": report is not None,
             # A report file that exists but is not a run report the service writes.
-            "report_malformed": raw is not None and report is None,
+            "report_malformed": isinstance(raw, dict) and not raw,
             "report": report,
             "state_available": state is not None,
             "now": now,

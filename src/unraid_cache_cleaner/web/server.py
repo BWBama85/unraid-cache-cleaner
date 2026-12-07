@@ -32,7 +32,7 @@ from .layout import (
     _page,
     visible_nav,
 )
-from .operations import OperationsViewer, is_run_report
+from .operations import OperationsViewer, validated_report
 from .pages import actions as actions_page
 from .pages import cleanup as cleanup_page
 from .pages import duplicates as duplicates_page
@@ -1193,7 +1193,7 @@ def _default_operations(config: Config) -> OperationsViewer:
     return OperationsViewer(
         # An unreadable file reads as {}, which the cleanup view reports as malformed.
         report=file_report_provider(
-            config.report_path, label="cleanup run report", malformed={}, validate=is_run_report
+            config.report_path, label="cleanup run report", malformed={}, prepare=validated_report
         ),
         cleanup_state=CleanupStateReader(config.state_db_path, limit=_ACTION_HISTORY_LIMIT),
         extraction_ledger=ledger,
