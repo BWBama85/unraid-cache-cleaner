@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from typing import Callable, Optional, Sequence, TypeVar
 
-from .extractor import WOULD_EXTRACT
+from .extractor import DEFERRED_INCOMPLETE, FAILED, WOULD_EXTRACT
 from .models import (
     CLAIM_BUSY,
     CLAIM_DONE,
@@ -278,11 +278,16 @@ class ExtractionLedgerReader(_ReadOnlyStore):
         # shown as an observation but never decides the status.
         outcomes = conn.execute(latest.format("")).fetchall()
         live = conn.execute(latest.format(" AND status != ?"), (WOULD_EXTRACT,)).fetchall()
+        # And its latest deferral or failure, which a later skip or dry run does not hide.
+        problems = conn.execute(
+            latest.format(" AND status IN (?, ?)"), (DEFERRED_INCOMPLETE, FAILED)
+        ).fetchall()
         return {
             "archives": [dict(row) for row in archives],
             "outputs": [dict(row) for row in outputs],
             "outcomes": [dict(row) for row in outcomes],
             "live_outcomes": [dict(row) for row in live],
+            "problem_outcomes": [dict(row) for row in problems],
         }
 
 

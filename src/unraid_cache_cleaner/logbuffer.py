@@ -71,9 +71,11 @@ class RingBufferHandler(logging.Handler):
             message = record.getMessage()
             if record.exc_info:
                 message += "\n" + self._formatter.formatException(record.exc_info)
+            # URL user information first: a configured secret replaced before it could remove
+            # the "@" that marks where the user information ends.
+            message = _URL_USERINFO.sub(REDACTED + "@", message)
             for secret in self._secrets:
                 message = message.replace(secret, REDACTED)
-            message = _URL_USERINFO.sub(REDACTED + "@", message)
             self._records.append(
                 {
                     "ts": record.created,

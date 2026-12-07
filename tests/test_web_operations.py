@@ -412,6 +412,19 @@ class CleanupTests(_Tmp):
         self.assertEqual(len(logs.output), 1, logs.output)
         self.assertIn("does not have the expected shape", logs.output[0])
 
+    def test_a_same_size_replacement_with_a_preserved_mtime_is_a_new_version(self) -> None:
+        report = self.dir / "last-run.json"
+        report.write_text(json.dumps(CleanupTests.REPORT))
+        os.utime(report, (NOW, NOW))
+        provider = file_report_provider(report, label="cleanup run report", malformed={}, validate=is_run_report)
+        self.assertEqual(provider()["torrent_count"], 4)
+        replacement = self.dir / "next.json"
+        replacement.write_text(json.dumps(dict(CleanupTests.REPORT, torrent_count=7)))
+        os.utime(replacement, (NOW, NOW))
+        self.assertEqual(replacement.stat().st_size, report.stat().st_size)
+        os.replace(replacement, report)
+        self.assertEqual(provider()["torrent_count"], 7)
+
     def test_a_restored_report_with_an_earlier_mtime_is_cached_and_warned_once(self) -> None:
         report = self.dir / "last-run.json"
         provider = file_report_provider(report, label="cleanup run report", malformed={}, validate=is_run_report)
@@ -856,6 +869,18 @@ class ExtractionTests(_Tmp):
         self.assertEqual((entry["state"], entry["outcome"]), ("extracted", "deferred_incomplete"))
         self.assertEqual(payload["counts"]["extracted"], 1)
 
+    def test_a_later_skip_does_not_hide_a_newer_deferral(self) -> None:
+        store = self.store()
+        claim = store.claim_extraction(Path("/data/re.rar"), NOW - 100, size=50, mtime=NOW - 200)
+        store.complete_extraction(Path("/data/re.rar"), [], NOW - 90, token=claim.token)
+        store.record_actions([ActionRecord(Path("/data/re.rar"), "extract", "deferred_incomplete", 0, "integrity")], NOW - 50)
+        store.record_actions([ActionRecord(Path("/data/re.rar"), "extract", "skipped_present", 0, "already extracted")], NOW - 1)
+        (entry,) = self._ops().extraction_api()["archives"]
+        self.assertEqual(
+            (entry["state"], entry["outcome"], entry["newer_status"], entry["newer_message"]),
+            ("extracted", "skipped_present", "deferred_incomplete", "integrity"),
+        )
+
     def test_a_newer_same_size_outcome_keeps_the_extracted_state(self) -> None:
         store = self.store()
         claim = store.claim_extraction(Path("/data/re.rar"), NOW - 100, size=50, mtime=NOW - 200)
@@ -1174,6 +1199,14 @@ class LogsPageTests(unittest.TestCase):
         handler = RingBufferHandler(10, secrets=(secret,))
         handler.handle(_record("unraid_cache_cleaner.cli", logging.WARNING, "using " + secret))
         self.assertEqual(handler.snapshot()[0]["message"], "using [redacted]")
+
+    def test_a_secret_that_is_the_at_sign_cannot_expose_url_credentials(self) -> None:
+        handler = RingBufferHandler(10, secrets=("@",))
+        handler.handle(_record("unraid_cache_cleaner.service", logging.ERROR,
+                               "cannot reach https://reader:private@proxy.example/"))
+        (line,) = handler.snapshot()
+        self.assertNotIn("private", line["message"])
+        self.assertNotIn("reader", line["message"])
 
     def test_url_user_information_with_an_apostrophe_is_redacted(self) -> None:
         handler = RingBufferHandler(10)

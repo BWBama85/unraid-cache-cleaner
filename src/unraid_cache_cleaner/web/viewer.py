@@ -66,7 +66,8 @@ def file_report_provider(
             return None
         fd, stat = opened
         try:
-            key = (stat.st_mtime_ns, stat.st_size)
+            # The file's identity too: a same-size replacement with a preserved mtime is another version.
+            key = (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
             # The (key, value) pair is stored and read as ONE tuple assignment, so a
             # reader that races the writer (the viewer and the action layer share this
             # provider across threads) can never observe a new key paired with the old
