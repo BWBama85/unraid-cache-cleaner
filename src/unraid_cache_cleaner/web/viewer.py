@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import stat as stat_module
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Tuple
 
 from .layout import NavItems, NavState, _page, visible_nav
 from .pages.actions import render_actions_html
@@ -43,34 +44,69 @@ def file_report_provider(path: Path, *, label: str = "Plex duplicate report") ->
     cache: dict = {}  # {"entry": ((mtime, size), Optional[dict])}
 
     def provide() -> Optional[dict]:
+        opened = _open_regular(path)
+        if opened is None:
+            return None
+        fd, stat = opened
         try:
-            stat = path.stat()
             key = (stat.st_mtime_ns, stat.st_size)
-        except (FileNotFoundError, IsADirectoryError, PermissionError, OSError):
-            return None
-        # Only a regular file is a snapshot, checked before anything opens it: opening a FIFO
-        # would block the request or take its writer's data, and a device may never end.
-        if not stat_module.S_ISREG(stat.st_mode):
-            return None
-        # The (key, value) pair is stored and read as ONE tuple assignment, so a
-        # reader that races the writer (the viewer and the action layer share this
-        # provider across threads) can never observe a new key paired with the old
-        # value — it sees either the whole old snapshot or the whole new one.
-        entry = cache.get("entry")
-        if entry is not None and entry[0] == key:
-            return entry[1]
-
-        value = _read_report(path, label)
-        cache["entry"] = (key, value)
-        return value
+            # The (key, value) pair is stored and read as ONE tuple assignment, so a
+            # reader that races the writer (the viewer and the action layer share this
+            # provider across threads) can never observe a new key paired with the old
+            # value — it sees either the whole old snapshot or the whole new one.
+            entry = cache.get("entry")
+            if entry is not None and entry[0] == key:
+                return entry[1]
+            value = _parse_report(fd, path, label)
+            cache["entry"] = (key, value)
+            return value
+        finally:
+            os.close(fd)
 
     return provide
 
 
-def _read_report(path: Path, label: str) -> Optional[dict]:
+def _open_regular(path: Path) -> Optional[Tuple[int, os.stat_result]]:
+    """A read descriptor for the object at ``path`` and its stat, only when it is a regular
+    file. Only a regular file is a snapshot: opening a FIFO for reading would unblock its
+    waiting writer and take its data, and a device may never end.
+
+    On Linux the object is pinned with ``O_PATH`` (which opens no data stream), checked,
+    and the same inode reopened for reading through ``/proc/self/fd``, so the path cannot
+    be swapped for a FIFO between the check and the read. Elsewhere the path is checked
+    with ``stat`` and the opened descriptor must be that same regular file.
+    """
+
+    o_path = getattr(os, "O_PATH", None)
     try:
-        text = path.read_text(encoding="utf-8")
-    except (FileNotFoundError, IsADirectoryError, PermissionError, OSError):
+        if o_path is not None:
+            pin = os.open(path, o_path | os.O_CLOEXEC)
+            try:
+                stat = os.fstat(pin)
+                if not stat_module.S_ISREG(stat.st_mode):
+                    return None
+                return os.open(f"/proc/self/fd/{pin}", os.O_RDONLY | os.O_CLOEXEC), stat
+            finally:
+                os.close(pin)
+        before = os.stat(path)
+        if not stat_module.S_ISREG(before.st_mode):
+            return None
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        stat = os.fstat(fd)
+        if (stat.st_dev, stat.st_ino) != (before.st_dev, before.st_ino) or not stat_module.S_ISREG(stat.st_mode):
+            os.close(fd)
+            return None
+        return fd, stat
+    except OSError:
+        return None
+
+
+def _parse_report(fd: int, path: Path, label: str) -> Optional[dict]:
+    try:
+        os.set_blocking(fd, True)
+        with os.fdopen(fd, "r", encoding="utf-8", closefd=False) as handle:
+            text = handle.read()
+    except (OSError, UnicodeDecodeError, ValueError):
         return None
     try:
         data = json.loads(text)

@@ -144,6 +144,21 @@ class CleanupTests(_Tmp):
         self.assertIn(("extract", "skipped_present"), actions)
         self.assertFalse(any(a.startswith("web-reclaim:") for a, _ in actions))
 
+    def test_a_negative_minimum_age_is_not_called_never_eligible(self) -> None:
+        store = self.store()
+        store.sync_candidates({Path("/data/f"): FileRecord(Path("/data/f"), 1, NOW + 30)}, NOW - GRACE)
+        ops = OperationsViewer(
+            cleanup_state=CleanupStateReader(self.db), orphan_grace_seconds=GRACE, min_file_age_seconds=-60,
+            clock=lambda: NOW,
+        )
+        (row,) = ops.cleanup_api()["candidates"]
+        self.assertEqual((row["eligible"], row["future_mtime"], row["future_mtime_blocks"]), (True, True, False))
+        eligible = store.get_eligible_candidates(NOW, orphan_grace_seconds=GRACE, min_file_age_seconds=-60)
+        self.assertEqual([c.path for c in eligible], [Path("/data/f")])
+        html = ops.render_cleanup_html()
+        self.assertNotIn("never eligible", html)
+        self.assertIn("future mtime", html)
+
     def test_grace_and_age_thresholds_match_the_deletion_query(self) -> None:
         store = self.store()
         store.sync_candidates({Path("/data/x"): FileRecord(Path("/data/x"), 1, NOW - MIN_AGE)}, NOW - GRACE)
@@ -271,6 +286,24 @@ class AtomicReportWriterTests(_Tmp):
         self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ["last-run.json"])
         fileio.atomic_write_text(target, '{"n": 3}')
         self.assertEqual(os.stat(target).st_mode & 0o777, 0o640)
+
+    def test_a_report_swapped_for_a_fifo_after_inspection_is_not_read(self) -> None:
+        from unraid_cache_cleaner.web import viewer
+
+        report = self.dir / "last-run.json"
+        report.write_text('{"n": 1}')
+        real_open = os.open
+
+        def swap_then_open(path, *args, **kwargs):
+            # The path becomes a FIFO just before it is opened: after the stat check
+            # elsewhere, before the O_PATH pin on Linux (which then pins the FIFO).
+            if Path(path) == report and report.is_file():
+                report.unlink()
+                os.mkfifo(report)
+            return real_open(path, *args, **kwargs)
+
+        with mock.patch.object(viewer.os, "open", side_effect=swap_then_open):
+            self.assertIsNone(file_report_provider(report, label="cleanup run report")())
 
     def test_the_report_reader_skips_a_fifo_without_blocking_or_reading_it(self) -> None:
         fifo = self.dir / "last-run.json"
@@ -467,8 +500,20 @@ class ExtractionTests(_Tmp):
         claim = store.claim_extraction(Path("/data/re.rar"), NOW - 100, size=50, mtime=NOW - 200)
         store.complete_extraction(Path("/data/re.rar"), [], NOW - 90, token=claim.token)
         store.record_actions([ActionRecord(Path("/data/re.rar"), "extract", "would_extract", 77, "dry-run")], NOW - 1)
+        payload = self._ops().extraction_api()
+        (entry,) = payload["archives"]
+        # A different size is a different archive: its preview status, not the old extraction's.
+        self.assertEqual((entry["state"], entry["size"], entry["future_mtime"]), ("would extract", 77, False))
+        self.assertEqual(entry["extracted_at"], NOW - 90)
+        self.assertEqual(payload["counts"]["extracted"], 0)
+
+    def test_a_newer_same_size_outcome_keeps_the_extracted_state(self) -> None:
+        store = self.store()
+        claim = store.claim_extraction(Path("/data/re.rar"), NOW - 100, size=50, mtime=NOW - 200)
+        store.complete_extraction(Path("/data/re.rar"), [], NOW - 90, token=claim.token)
+        store.record_actions([ActionRecord(Path("/data/re.rar"), "extract", "skipped_present", 50, "present")], NOW - 1)
         (entry,) = self._ops().extraction_api()["archives"]
-        self.assertEqual((entry["state"], entry["size"], entry["future_mtime"]), ("extracted", 77, False))
+        self.assertEqual((entry["state"], entry["size"]), ("extracted", 50))
 
     def test_a_dry_run_outcome_without_a_ledger_row_shows_its_size(self) -> None:
         self.store().record_actions([ActionRecord(Path("/data/d.rar"), "extract", "would_extract", 55, "dry-run")], NOW - 1)
@@ -647,6 +692,34 @@ class LogsPageTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("odd name /data/caf\\udce9.mkv", html)
         self.assertIn("Run complete", html)
+
+    def test_configured_secrets_are_redacted_from_retained_lines(self) -> None:
+        handler = RingBufferHandler(10, secrets=("tok-123\n", ""))
+        try:
+            raise ValueError("Invalid header value b'X-Plex-Token: tok-123\\n'")
+        except ValueError:
+            record = _record("unraid_cache_cleaner.web_rescan", logging.ERROR, "rescan failed with tok-123")
+            record.exc_info = sys.exc_info()
+            handler.handle(record)
+        (line,) = handler.snapshot()
+        self.assertNotIn("tok-123", line["message"])
+        self.assertIn("[redacted]", line["message"])
+
+    def test_history_auth_gates_the_logs_even_with_report_auth_off(self) -> None:
+        self.handler.handle(_record("unraid_cache_cleaner.web_actions", logging.INFO, "staging sweep restored /m/x.mkv"))
+        service = wa._service(wa._untracked_payload())
+        ops = OperationsViewer(log_buffer=self.handler, clock=lambda: NOW)
+        with _serve(ops, reclaim_service=service, history_auth=True) as base:
+            api = _fetch(base + "/api/logs")
+            page = _fetch(base + "/logs")
+            ok = _fetch(base + "/api/logs", {"X-Action-Token": "tok"})
+        self.assertEqual(api[0], 403)
+        self.assertNotIn(b"/m/x.mkv", api[2])
+        self.assertEqual(json.loads(api[2]), {"message": "this view requires authentication"})
+        self.assertEqual(page[0], 403)
+        self.assertNotIn(b"/m/x.mkv", page[2])
+        self.assertEqual(ok[0], 200)
+        self.assertIn(b"/m/x.mkv", ok[2])
 
     def test_disabled_buffer(self) -> None:
         with _serve(OperationsViewer()) as base:

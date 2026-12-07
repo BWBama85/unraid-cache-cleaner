@@ -4,10 +4,25 @@ from __future__ import annotations
 
 import collections
 import logging
-from typing import Deque, List, Optional
+from typing import Deque, Iterable, List, Optional
 
 #: Upper bound on ``WEB_LOG_BUFFER_LINES``, so a typo cannot pin unbounded memory.
 MAX_BUFFER_LINES = 50_000
+
+#: What a configured secret is replaced with in a retained line.
+REDACTED = "[redacted]"
+
+
+def _secret_forms(secrets: Iterable[str]) -> List[str]:
+    """Each configured secret as written, trimmed, and as ``repr`` escapes it (a value
+    with a stray newline shows up escaped in an exception message), longest first."""
+
+    forms = set()
+    for secret in secrets:
+        for value in (secret, secret.strip()):
+            if value:
+                forms.update((value, repr(value)[1:-1]))
+    return sorted(forms, key=len, reverse=True)
 
 
 class RingBufferHandler(logging.Handler):
@@ -15,22 +30,27 @@ class RingBufferHandler(logging.Handler):
 
     Each record is formatted at emit time (``ts``, ``level``, ``levelno``, ``logger``,
     ``message``, with any traceback appended to ``message``), so a later reader never
-    sees a record whose arguments changed. ``emit`` runs under the handler's own lock
-    (``Handler.handle``), and :meth:`snapshot` takes the same lock, so readers on other
-    threads never iterate the live deque.
+    sees a record whose arguments changed. Every configured secret in ``secrets`` is
+    replaced with ``[redacted]`` before the line is kept, since the page is LAN-readable
+    and an exception chain can quote a credential. ``emit`` runs under the handler's own
+    lock (``Handler.handle``), and :meth:`snapshot` takes the same lock, so readers on
+    other threads never iterate the live deque.
     """
 
-    def __init__(self, capacity: int, level: int = logging.NOTSET) -> None:
+    def __init__(self, capacity: int, level: int = logging.NOTSET, *, secrets: Iterable[str] = ()) -> None:
         super().__init__(level)
         self.capacity = max(1, min(int(capacity), MAX_BUFFER_LINES))
         self._records: Deque[dict] = collections.deque(maxlen=self.capacity)
         self._formatter = logging.Formatter()
+        self._secrets = _secret_forms(secrets)
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
             message = record.getMessage()
             if record.exc_info:
                 message += "\n" + self._formatter.formatException(record.exc_info)
+            for secret in self._secrets:
+                message = message.replace(secret, REDACTED)
             self._records.append(
                 {
                     "ts": record.created,
@@ -53,7 +73,7 @@ class RingBufferHandler(logging.Handler):
             self.release()
 
 
-def install(capacity: int, level: int) -> Optional[RingBufferHandler]:
+def install(capacity: int, level: int, secrets: Iterable[str] = ()) -> Optional[RingBufferHandler]:
     """Attach a fresh buffer to the root logger, replacing any earlier one, and return it.
 
     The buffer never retains DEBUG records, whatever ``level`` is: those include the
@@ -66,7 +86,7 @@ def install(capacity: int, level: int) -> Optional[RingBufferHandler]:
         root.removeHandler(existing)
     if capacity <= 0:
         return None
-    handler = RingBufferHandler(capacity, level=max(level, logging.INFO))
+    handler = RingBufferHandler(capacity, level=max(level, logging.INFO), secrets=secrets)
     root.addHandler(handler)
     return handler
 

@@ -7,7 +7,7 @@ import logging
 import sqlite3
 import sys
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 from . import logbuffer
 from .arr import ArrClientError, RadarrClient, SonarrClient
@@ -95,14 +95,15 @@ def _safe_print(text: str) -> None:
         print(text.encode(encoding, "replace").decode(encoding))
 
 
-def configure_logging(level: str, buffer_lines: int = 0) -> None:
+def configure_logging(level: str, buffer_lines: int = 0, secrets: Sequence[str] = ()) -> None:
     """Initialize process logging: stderr, plus the in-memory buffer behind the web
-    ``/logs`` page (#118) when ``buffer_lines > 0``. The stderr handler is set up first,
-    because ``basicConfig`` does nothing once the root logger has any handler."""
+    ``/logs`` page (#118) when ``buffer_lines > 0``, which redacts ``secrets``. The stderr
+    handler is set up first, because ``basicConfig`` does nothing once the root logger has
+    any handler."""
 
     numeric = getattr(logging, level.upper(), logging.INFO)
     logging.basicConfig(level=numeric, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    logbuffer.install(buffer_lines, numeric)
+    logbuffer.install(buffer_lines, numeric, secrets)
 
 
 def run_cleaner(config: Config, command: str) -> int:
@@ -468,7 +469,17 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     config = Config.from_env()
     serves_web = command == "web" or (command == "service" and config.web_enabled)
-    configure_logging(config.log_level, config.web_log_buffer_lines if serves_web else 0)
+    configure_logging(
+        config.log_level,
+        config.web_log_buffer_lines if serves_web else 0,
+        (
+            config.qbittorrent_password,
+            config.plex_token,
+            config.radarr_api_key,
+            config.sonarr_api_key,
+            config.web_action_token,
+        ),
+    )
     logger = logging.getLogger(__name__)
 
     try:

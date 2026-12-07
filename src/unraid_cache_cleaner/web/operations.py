@@ -155,6 +155,9 @@ class OperationsViewer:
             "eligible": grace_left == 0 and age_left == 0,
             "eligible_at": max(first_seen + self._grace, mtime + self._min_age),
             "future_mtime": mtime > now,
+            # A future mtime blocks the age check until it passes, unless a negative
+            # MIN_FILE_AGE_SECONDS lets the deletion query accept it anyway.
+            "future_mtime_blocks": mtime > now and age_left > 0,
         }
 
     def render_cleanup_html(self, *, nav: Optional[NavItems] = None) -> str:
@@ -244,15 +247,22 @@ class OperationsViewer:
 
     @classmethod
     def _outcome_is_current(cls, entry: dict) -> bool:
-        """A deferral or failure recorded after the ledger row describes the archive's
-        status now (a new download reusing an extracted path); otherwise the ledger does."""
+        """Whether the latest outcome, not the ledger row, gives the archive's status now: it
+        was recorded after the ledger row and is a deferral or failure, or it observed a
+        different first-volume size than the ledger's, so it is a different archive at the
+        same path (size is part of the extractor's own identity check)."""
 
-        return entry.get("outcome") in _OUTCOME_STATE and cls._outcome_is_newer(entry)
+        if entry.get("outcome") is None or not cls._outcome_is_newer(entry):
+            return False
+        if entry["outcome"] in _OUTCOME_STATE:
+            return True
+        ledger_size, observed = entry.get("size"), entry.get("outcome_size")
+        return entry["ledger_status"] is not None and None not in (ledger_size, observed) and ledger_size != observed
 
     @staticmethod
     def _archive_state(entry: dict) -> str:
         if entry["outcome_current"]:
-            return _OUTCOME_STATE[entry["outcome"]]
+            return _OUTCOME_STATE.get(entry["outcome"]) or str(entry["outcome"]).replace("_", " ")
         if entry["ledger_status"] == EXTRACTED:
             return EXTRACTED
         if entry["ledger_status"] == "claimed":

@@ -95,7 +95,7 @@ def _report_action_row(row: dict) -> str:
 
 
 def _candidate_row(row: dict) -> str:
-    if row.get("future_mtime"):
+    if row.get("future_mtime_blocks"):
         status = _tag("future mtime — never eligible", "bad")
         age = (
             "never eligible while its mtime is in the future; "
@@ -103,6 +103,8 @@ def _candidate_row(row: dict) -> str:
         )
     else:
         status = _tag("eligible", "keep") if row.get("eligible") else _tag("waiting", "unknown")
+        if row.get("future_mtime"):
+            status += " " + _tag("future mtime", "bad")
         left = row.get("age_remaining_seconds") or 0
         age = "reached" if not left else f"{_esc(_duration(left))} left"
     grace_left = row.get("grace_remaining_seconds") or 0

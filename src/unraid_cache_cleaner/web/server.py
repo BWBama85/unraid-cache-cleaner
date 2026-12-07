@@ -80,6 +80,9 @@ _JSON = "application/json; charset=utf-8"
 #: Route auth gates: the opt-in report (#85) and history (#82) credential checks.
 _GATE_REPORT = "report"
 _GATE_HISTORY = "history"
+#: The logs views: the report gate and the history gate both apply, since the log holds
+#: reclaim and staging-sweep records the history gate protects on /actions.
+_GATE_LOGS = "logs"
 
 
 
@@ -294,10 +297,9 @@ class _Handler(BaseHTTPRequestHandler):
         """The ``403`` for a gated history request that failed auth — JSON for the API
         route, an HTML unlock page (with the no-JS token form) for the browser route."""
 
-        if path == "/api/actions":
-            body = json.dumps(
-                {"message": "action history requires authentication"}, sort_keys=True
-            ).encode("utf-8")
+        if path.startswith("/api/"):
+            what = "action history" if path == "/api/actions" else "this view"
+            body = json.dumps({"message": f"{what} requires authentication"}, sort_keys=True).encode("utf-8")
             return HTTPStatus.FORBIDDEN, "application/json; charset=utf-8", body
         page = render_history_locked_html(
             can_unlock=self._can_unlock(), nav=self._nav(), active=_page_path(path)
@@ -344,9 +346,9 @@ class _Handler(BaseHTTPRequestHandler):
             route = _GET_ROUTE_INDEX.get(path)
             if route is None:
                 return HTTPStatus.NOT_FOUND, _HTML, self._viewer.render_not_found(nav=self._nav()).encode("utf-8")
-            if route.gate == _GATE_HISTORY and not self._history_view_authorized():
+            if route.gate in (_GATE_HISTORY, _GATE_LOGS) and not self._history_view_authorized():
                 return self._history_auth_denied(path)
-            if route.gate == _GATE_REPORT and not self._report_view_authorized():
+            if route.gate in (_GATE_REPORT, _GATE_LOGS) and not self._report_view_authorized():
                 return self._report_auth_denied(path)
             self._csp_form_self = route.form_self
             return route.handle(self, path)
@@ -1053,8 +1055,8 @@ _GET_ROUTES: Tuple[Route, ...] = (
     Route((cleanup_page.API_PATH,), _get_cleanup_api, _GATE_REPORT),
     Route((extraction_page.PATH,), _get_extraction_html, _GATE_REPORT, extraction_page.NAV),
     Route((extraction_page.API_PATH,), _get_extraction_api, _GATE_REPORT),
-    Route((logs_page.PATH,), _get_logs_html, _GATE_REPORT, logs_page.NAV, form_self=True),
-    Route((logs_page.API_PATH,), _get_logs_api, _GATE_REPORT),
+    Route((logs_page.PATH,), _get_logs_html, _GATE_LOGS, logs_page.NAV, form_self=True),
+    Route((logs_page.API_PATH,), _get_logs_api, _GATE_LOGS),
     Route(("/healthz",), _get_healthz),
 )
 
