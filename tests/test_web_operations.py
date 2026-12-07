@@ -272,6 +272,22 @@ class AtomicReportWriterTests(_Tmp):
         fileio.atomic_write_text(target, '{"n": 3}')
         self.assertEqual(os.stat(target).st_mode & 0o777, 0o640)
 
+    def test_cleanup_first_write_honours_umask_and_follows_a_symlink(self) -> None:
+        old = os.umask(0o077)
+        try:
+            first = self.dir / "first.json"
+            fileio.atomic_write_text(first, "{}", first_mode=None, follow_symlinks=True)
+        finally:
+            os.umask(old)
+        self.assertEqual(os.stat(first).st_mode & 0o777, 0o600)
+        real = self.dir / "real.json"
+        real.write_text('{"n": 0}')
+        link = self.dir / "link.json"
+        os.symlink(real, link)
+        fileio.atomic_write_text(link, '{"n": 1}', first_mode=None, follow_symlinks=True)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(json.loads(real.read_text()), {"n": 1})
+
     def test_cleaner_service_writes_through_the_atomic_writer(self) -> None:
         from unraid_cache_cleaner.models import RunReport
         from unraid_cache_cleaner.service import CleanerService
@@ -411,6 +427,30 @@ class ExtractionTests(_Tmp):
         store.complete_extraction(Path("/data/late.rar"), [Path("/data/late/a.mkv")], NOW - 90, token=claim.token)
         (entry,) = self._ops().extraction_api()["archives"]
         self.assertEqual((entry["state"], entry["future_mtime"]), ("extracted", False))
+
+    def test_a_newer_outcome_sets_the_flag_and_size_not_the_old_ledger_row(self) -> None:
+        store = self.store()
+        claim = store.claim_extraction(Path("/data/re.rar"), NOW - 100, size=50, mtime=NOW + 9000)
+        store.complete_extraction(Path("/data/re.rar"), [], NOW - 90, token=claim.token)
+        store.record_actions([ActionRecord(Path("/data/re.rar"), "extract", "failed", 77, "crc error")], NOW - 1)
+        store.record_actions([ActionRecord(Path("/data/new.rar"), "extract", "failed", 0, "old row")], NOW - 1)
+        archives = {a["archive_path"]: a for a in self._ops().extraction_api()["archives"]}
+        reused = archives["/data/re.rar"]
+        self.assertEqual((reused["state"], reused["future_mtime"], reused["size"]), ("failed", False, 77))
+        self.assertIsNone(archives["/data/new.rar"]["size"], "a row without a recorded size stays unknown")
+
+    def test_the_service_records_the_archive_size_with_its_outcome(self) -> None:
+        from unraid_cache_cleaner.extractor import ExtractionResult
+        from unraid_cache_cleaner.service import CleanerService
+
+        archive = self.dir / "a.rar"
+        archive.write_bytes(b"x" * 123)
+        extractor = mock.Mock()
+        extractor.extract_all.return_value = [ExtractionResult(archive, "failed", "crc"), ExtractionResult(self.dir / "gone.rar", "failed", "")]
+        config = mock.Mock(extract_enabled=True, dry_run=True)
+        service = CleanerService(config, client=mock.Mock(), state_store=mock.Mock(), extractor=extractor)
+        actions, _ = service._run_extraction([], (self.dir,))
+        self.assertEqual([a.size for a in actions], [123, 0])
 
     def test_outcomes_and_outputs_are_complete_over_long_histories(self) -> None:
         store = self.store()

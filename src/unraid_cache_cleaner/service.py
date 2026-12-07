@@ -27,6 +27,15 @@ from .state import StateStore
 LOGGER = logging.getLogger(__name__)
 
 
+def _observed_size(path: Path) -> int:
+    """The archive's first-volume size now, recorded with its outcome; 0 when unreadable."""
+
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
 class CleanerService:
     """Runs a single scan or a polling loop."""
 
@@ -210,7 +219,7 @@ class CleanerService:
                 path=result.archive,
                 action="extract",
                 status=result.status,
-                size=0,
+                size=_observed_size(result.archive),
                 message=result.message,
             )
             for result in results
@@ -333,7 +342,13 @@ class CleanerService:
             "warnings": report.warnings,
             "errors": report.errors,
         }
-        atomic_write_text(self.config.report_path, json.dumps(payload, indent=2, sort_keys=True))
+        # Same permissions and symlink handling as the plain write this replaced.
+        atomic_write_text(
+            self.config.report_path,
+            json.dumps(payload, indent=2, sort_keys=True),
+            first_mode=None,
+            follow_symlinks=True,
+        )
 
     def log_report(self, report: RunReport) -> None:
         """Emit a compact run summary.

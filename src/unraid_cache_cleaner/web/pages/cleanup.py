@@ -131,12 +131,13 @@ def _candidates(payload: dict) -> str:
     count = payload.get("candidate_count", len(rows))
     shown = f"{len(rows)} of {count}" if count > len(rows) else str(count)
     head = (
-        f'<p class="sub">{_esc(shown)} candidate(s), oldest first. A file is deleted once it has '
-        f"been an orphan for {_esc(_duration(payload.get('orphan_grace_seconds')))} "
+        f'<p class="sub">{_esc(shown)} candidate(s), oldest first. A scan treats a file as '
+        f"eligible once it has been an orphan for {_esc(_duration(payload.get('orphan_grace_seconds')))} "
         f"(<code>ORPHAN_GRACE_SECONDS</code>) and is at least "
         f"{_esc(_duration(payload.get('min_file_age_seconds')))} old "
-        "(<code>MIN_FILE_AGE_SECONDS</code>). A future mtime keeps a file young until that "
-        "time passes.</p>"
+        "(<code>MIN_FILE_AGE_SECONDS</code>). A dry run only records the deletion it would make; "
+        "a live run still checks each eligible file before deleting it and can skip it or fail. "
+        "A future mtime keeps a file young until that time passes.</p>"
     )
     return head + (
         "<table><thead><tr><th>Path</th><th>Size</th><th>First seen (UTC)</th><th>Grace</th>"

@@ -215,11 +215,16 @@ class OperationsViewer:
             entry.update(
                 outcome=row.get("status"), outcome_message=row.get("message"),
                 outcome_at=_number(row.get("occurred_at")),
+                # The size observed with the outcome; 0 is an older row that recorded none.
+                outcome_size=row.get("size") or None,
             )
         for entry in merged.values():
             entry["outcome_current"] = self._outcome_is_current(entry)
-            if entry["outcome_current"] and entry["outcome_message"] == FUTURE_MTIME_MESSAGE:
-                entry["future_mtime"] = True
+            if entry["outcome_current"]:
+                # The current outcome describes the archive now: its flag and size, not the
+                # older ledger row's.
+                entry["future_mtime"] = entry["outcome_message"] == FUTURE_MTIME_MESSAGE
+                entry["size"] = entry["outcome_size"]
             entry["state"] = self._archive_state(entry)
             stamps = [t for t in (entry["extracted_at"], entry["claimed_at"], entry["outcome_at"]) if t is not None]
             entry["last_change"] = max(stamps) if stamps else None

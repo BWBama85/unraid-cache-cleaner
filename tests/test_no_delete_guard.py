@@ -339,10 +339,15 @@ class GuardDecisionTests(unittest.TestCase):
                               'rm -f "$tmp"\nmv "$a" "$b"\nprintf x > "$out"\n')
             env = {"NO_DELETE_GUARD_TRUSTED_ROOTS": trusted}
             self.assertEqual(decide('bash "%s"' % script, env=env), "allow")
+            multiline = Path(trusted, "push.sh")
+            multiline.write_text("git push --receive-pack='a\nb' ssh://%s/r main\nmv \"$a\" \"$b\"\n" % HOST)
+            self.assertEqual(decide('bash "%s"' % multiline, env=env), "deny")
         for command in (
             "echo git+ssh://host/r > /tmp/u.txt",
             "printf '%s\\n' 'ssh://git@github.com/o/r.git' > /tmp/u.txt",
             'u="sftp://h/x"; printf x > /tmp/u.txt',
+            "printf '%s\\n' 'git clone ssh://example/repo' > /tmp/example.txt",
+            "echo \"docker -H ssh://h/x\" > /tmp/example.txt",
         ):
             with self.subTest(command=command):
                 self.assertEqual(decide(command), "allow")

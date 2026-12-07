@@ -30,10 +30,10 @@ Scripts under the trusted roots (~/.claude/scripts, the baseline workflow's ~/.c
 and <project>/.claude/scripts, or NO_DELETE_GUARD_TRUSTED_ROOTS in the hook's environment) get only
 the remote check; a script is trusted when its invoked path or its real path is inside a root. A
 URL scheme (ssh://, sftp://, git+ssh://) is not a call of the client (#131): a URL in a case
-pattern, a ${var#...} strip or a string is text. It counts as remote only as the argument of a
-command that uses it as a transport (git, docker, lftp, curl) in the same simple command, and
-any DOCKER_HOST assignment counts as remote. A URL held in a variable, a configured git remote, a
-docker context or an ssh config alias is not seen. The interpreter that runs a script decides how
+pattern, a ${var#...} strip or a string is text. It counts as remote only as an argument of git,
+docker, lftp or curl (also behind a wrapper, in $( ), backticks or a shell -c string), read per
+simple command with the shell splitter; any DOCKER_HOST setting counts too. A URL held in a
+variable, a configured git remote, a docker context or an ssh config alias is not seen. The interpreter that runs a script decides how
 it is checked, not its file name. Heredoc bodies are checked only when fed to a shell or
 Python (or written to a .sh/.py file); other bodies are data.
 The project is CLAUDE_PROJECT_DIR, else the payload's cwd; scripts resolve against the payload's
@@ -83,14 +83,13 @@ PY_WRITE = re.compile(r"\bopen\s*\([^)]*['\"][rbt]*[wax+][rbt+]*['\"]|\.write_(?
                       r"|\bos\.(?:truncate|ftruncate|open|write)\s*\("
                       r"|\bos\.(?:replace|rename|chmod)\s*\(|\bshutil\.(?:copy\w*|move)\s*\(")
 PROTECTED = re.compile(r"(?:\.claude/(?:settings(?:\.local)?\.json|scripts/no-delete-guard\.py)|tests/test_no_delete_guard\.py)(?![\w.-])")
-# The client by name or path (not a URL scheme: "ssh:" followed by "//"), rsync to host:path, rsync://,
-# a transport command (git, docker, lftp, curl) with a client URL later in the same simple
-# command (quoted strings are skipped whole, so a ";" inside one does not end it), or DOCKER_HOST.
+# The client by name or path (not a URL scheme: "ssh:" followed by "//"), rsync to host:path, rsync://.
 REMOTE = re.compile(r"(?<![\w.-])(?:[\w.~/-]*/)?(?:ssh|scp|sftp)(?![\w./-]|://)"
-                    r"|\brsync\b[^\n;|&]*\s['\"]?(?:\[[0-9A-Fa-f:.%]+\]|[\w.@-]+):|\brsync://"
-                    r"|(?<![\w.+-])(?:[\w.~/-]*/)?(?:git|docker|lftp|curl)[ \t]"
-                    r"(?:[^\n;|&'\"]|'[^'\n]*'|\"[^\"\n]*\")*?['\"]?(?:[\w.-]*\+)?(?:ssh|scp|sftp)://"
-                    r"|\bDOCKER_HOST=")
+                    r"|\brsync\b[^\n;|&]*\s['\"]?(?:\[[0-9A-Fa-f:.%]+\]|[\w.@-]+):|\brsync://")
+# Programs that open their own ssh connection from a client URL argument (see uses_transport).
+TRANSPORTS = {"git", "docker", "lftp", "curl"}
+CLIENT_URL = re.compile(r"(?:ssh|scp|sftp)://")
+DECLARERS = {"export", "declare", "typeset", "local", "readonly"}
 REMOTE_RULES = (
     ("delete command", re.compile(DELETE_WORD + r"|(?<![\w.-])truncate(?![\w.-])")),
     ("find -delete", re.compile(r"(?<![\w-])-delete(?![\w-])")),
@@ -708,8 +707,55 @@ def ansi_c_value(body: str) -> str:
         return body
 
 
+def substitutions(segment: str) -> list[str]:
+    """The bodies of the $( ) and backtick substitutions in a segment."""
+    bodies, i = [], 0
+    while i < len(segment):
+        if segment.startswith("$(", i):
+            j, depth = i + 2, 1
+            while j < len(segment) and depth:
+                depth += {"(": 1, ")": -1}.get(segment[j], 0)
+                j += 1
+            bodies.append(segment[i + 2:j - 1])
+            i = j
+        elif segment[i] == "`":
+            j = segment.find("`", i + 1)
+            j = len(segment) if j < 0 else j
+            bodies.append(segment[i + 1:j])
+            i = j + 1
+        else:
+            i += 1
+    return bodies
+
+
+def uses_transport(text: str, depth: int = 0) -> bool:
+    """A command that opens its own connection from a client URL: git, docker, lftp or curl run with
+    an ssh/scp/sftp URL argument, or any DOCKER_HOST setting. Read per simple command with the shell
+    splitter, so quoted text and case patterns are never commands."""
+    if depth > MAX_DEPTH:
+        return True
+    for seg, _ in split_shell(text):
+        if any(uses_transport(body, depth + 1) for body in substitutions(seg)):
+            return True
+        raw = words(seg)
+        tokens = strip_prefix(raw)
+        prefix = raw[:len(raw) - len(tokens)] if tokens else raw
+        name = base(tokens[0]) if tokens else ""
+        setters = prefix + (tokens[1:] if name in WRAPPERS | DECLARERS else [])
+        if any(t.startswith("DOCKER_HOST=") for t in setters):
+            return True
+        if name in WRAPPERS:
+            name = next((base(t) for t in tokens[1:] if base(t) in TRANSPORTS), name)
+        if name in TRANSPORTS and any(CLIENT_URL.search(t) for t in tokens[1:]):
+            return True
+        if name in SHELLS | {"eval"} and any(uses_transport(t, depth + 1) for t in tokens[1:]):
+            return True
+    return False
+
+
 def reaches_remote(text: str) -> bool:
-    return bool(REMOTE.search(re.sub(r"\\\r?\n", " ", text)))
+    text = re.sub(r"\\\r?\n", " ", text)
+    return bool(REMOTE.search(text)) or uses_transport(text)
 
 
 def remote_problems(text: str) -> list[str]:

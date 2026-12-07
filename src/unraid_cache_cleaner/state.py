@@ -234,8 +234,8 @@ class ExtractionLedgerReader(_ReadOnlyStore):
         ).fetchall()
         # Each archive's latest extract action: the newest occurred_at, the newest id on a tie.
         outcomes = conn.execute(
-            "SELECT path, status, message, occurred_at FROM ("
-            " SELECT path, status, message, occurred_at, ROW_NUMBER() OVER ("
+            "SELECT path, status, message, size, occurred_at FROM ("
+            " SELECT path, status, message, size, occurred_at, ROW_NUMBER() OVER ("
             "  PARTITION BY path ORDER BY occurred_at DESC, id DESC) AS rank"
             " FROM actions WHERE action = 'extract') WHERE rank = 1 ORDER BY path"
         ).fetchall()
