@@ -180,15 +180,19 @@ class LoginTests(unittest.TestCase):
                 client.login()
         self.assertEqual(
             str(raised.exception),
-            "qBittorrent login failed at /api/v2/auth/login: HTTP 400 from qBittorrent (Bad Request)",
+            "qBittorrent login failed at /api/v2/auth/login (HTTP 400 Bad Request): "
+            "HTTP 400 from qBittorrent (Bad Request)",
         )
         self.assertEqual(raised.exception.status_code, 400)
-        # A refused redirect keeps its own diagnosis.
-        refused = QbittorrentClientError("redirect to another host refused: http://evil/", status_code=302)
-        with mock.patch.object(client, "_read_text", side_effect=refused):
-            with self.assertRaises(QbittorrentClientError) as redirected:
-                client.login()
-        self.assertIn("redirect to another host refused", str(redirected.exception))
+        # A refused login redirect, through the real redirect handler, keeps its diagnosis and
+        # shows the status with its standard phrase.
+        redirecting, _fake = _client_with_fake(
+            "http://qbt:8080", lambda req: _FakeHTTPResponse(302, "Location: http://evil.example/\n")
+        )
+        with self.assertRaises(QbittorrentClientError) as redirected:
+            redirecting.login()
+        self.assertIn("HTTP 302 Found", str(redirected.exception))
+        self.assertIn("refusing to follow", str(redirected.exception))
         with mock.patch.object(client, "_request", return_value=f"rejected {echoed}"):
             with self.assertRaises(QbittorrentClientError) as unexpected:
                 client.login()

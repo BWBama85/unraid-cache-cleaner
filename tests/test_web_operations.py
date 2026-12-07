@@ -642,7 +642,7 @@ class ExtractionTests(_Tmp):
         store = self.store()
         claim = store.claim_extraction(Path("/data/re.rar"), NOW - 100, size=50, mtime=NOW + 9000)
         store.complete_extraction(Path("/data/re.rar"), [], NOW - 90, token=claim.token)
-        store.record_actions([ActionRecord(Path("/data/re.rar"), "extract", "failed", 77, "crc error")], NOW - 1)
+        store.record_actions([ActionRecord(Path("/data/re.rar"), "extract", "failed", 77, "crc error", observed_size=77)], NOW - 1)
         store.record_actions([ActionRecord(Path("/data/new.rar"), "extract", "failed", 0, "old row")], NOW - 1)
         archives = {a["archive_path"]: a for a in self._ops().extraction_api()["archives"]}
         reused = archives["/data/re.rar"]
@@ -679,7 +679,7 @@ class ExtractionTests(_Tmp):
         store = self.store()
         claim = store.claim_extraction(Path("/data/re.rar"), NOW - 100, size=50, mtime=NOW - 200)
         store.complete_extraction(Path("/data/re.rar"), [], NOW - 90, token=claim.token)
-        store.record_actions([ActionRecord(Path("/data/re.rar"), "extract", "would_extract", 77, "dry-run")], NOW - 1)
+        store.record_actions([ActionRecord(Path("/data/re.rar"), "extract", "would_extract", 77, "dry-run", observed_size=77)], NOW - 1)
         ops = self._ops()
         (entry,) = ops.extraction_api()["archives"]
         # A dry run does not consult the ledger, so it establishes no identity: the ledger's
@@ -692,8 +692,8 @@ class ExtractionTests(_Tmp):
         store = self.store()
         claim = store.claim_extraction(Path("/data/re.rar"), NOW - 100, size=50, mtime=NOW - 200)
         store.complete_extraction(Path("/data/re.rar"), [], NOW - 90, token=claim.token)
-        store.record_actions([ActionRecord(Path("/data/re.rar"), "extract", "deferred_incomplete", 60, "settling")], NOW - 50)
-        store.record_actions([ActionRecord(Path("/data/re.rar"), "extract", "would_extract", 60, "dry-run")], NOW - 1)
+        store.record_actions([ActionRecord(Path("/data/re.rar"), "extract", "deferred_incomplete", 60, "settling", observed_size=60)], NOW - 50)
+        store.record_actions([ActionRecord(Path("/data/re.rar"), "extract", "would_extract", 60, "dry-run", observed_size=60)], NOW - 1)
         ops = self._ops()
         payload = ops.extraction_api()
         (entry,) = payload["archives"]
@@ -706,8 +706,8 @@ class ExtractionTests(_Tmp):
         store = self.store()
         store.record_actions(
             [
-                ActionRecord(Path("/data/x.rar"), "extract", "failed", 9, "crc error"),
-                ActionRecord(Path("/data/x.rar"), "extract", "would_extract", 9, "dry-run"),
+                ActionRecord(Path("/data/x.rar"), "extract", "failed", 9, "crc error", observed_size=9),
+                ActionRecord(Path("/data/x.rar"), "extract", "would_extract", 9, "dry-run", observed_size=9),
             ],
             NOW - 5,
         )
@@ -720,12 +720,26 @@ class ExtractionTests(_Tmp):
         store = self.store()
         claim = store.claim_extraction(Path("/data/re.rar"), NOW - 100, size=50, mtime=NOW - 200)
         store.complete_extraction(Path("/data/re.rar"), [], NOW - 90, token=claim.token)
-        store.record_actions([ActionRecord(Path("/data/re.rar"), "extract", "skipped_present", 50, "present")], NOW - 1)
+        store.record_actions([ActionRecord(Path("/data/re.rar"), "extract", "skipped_present", 50, "present", observed_size=50)], NOW - 1)
         (entry,) = self._ops().extraction_api()["archives"]
         self.assertEqual((entry["state"], entry["size"]), ("extracted", 50))
 
+    def test_a_measured_empty_volume_is_0_b_and_an_unmeasured_one_is_unknown(self) -> None:
+        self.store().record_actions(
+            [
+                ActionRecord(Path("/data/empty.rar"), "extract", "deferred_incomplete", 0, "integrity", observed_size=0),
+                ActionRecord(Path("/data/gone.rar"), "extract", "deferred_incomplete", 0, "stat failed"),
+            ],
+            NOW - 1,
+        )
+        ops = self._ops()
+        archives = {a["archive_path"]: a for a in ops.extraction_api()["archives"]}
+        self.assertEqual((archives["/data/empty.rar"]["size"], archives["/data/gone.rar"]["size"]), (0, None))
+        html = ops.render_extraction_html()
+        self.assertIn("0 B observed", html)
+
     def test_a_dry_run_outcome_without_a_ledger_row_shows_its_size(self) -> None:
-        self.store().record_actions([ActionRecord(Path("/data/d.rar"), "extract", "would_extract", 55, "dry-run")], NOW - 1)
+        self.store().record_actions([ActionRecord(Path("/data/d.rar"), "extract", "would_extract", 55, "dry-run", observed_size=55)], NOW - 1)
         ops = self._ops()
         (entry,) = ops.extraction_api()["archives"]
         self.assertEqual(entry["size"], 55)

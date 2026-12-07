@@ -37,7 +37,7 @@ def _archive_row(row: dict) -> str:
     if outcome:
         # The latest recorded outcome, labelled with its time: it may predate the ledger row.
         detail = f'{_esc(str(outcome).replace("_", " "))} at {_esc(_stamp(row.get("outcome_at")))}'
-        if row.get("outcome_size"):
+        if row.get("outcome_size") is not None:
             detail += f' ({_esc(_fmt_bytes(row.get("outcome_size")))} observed)'
         if row.get("outcome_message"):
             detail += f': {_esc(row.get("outcome_message"))}'

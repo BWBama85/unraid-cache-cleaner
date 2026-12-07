@@ -219,6 +219,9 @@ class JsonHttpClient:
             except urllib.error.HTTPError as exc:
                 mapped, cause = self._on_http_error(exc), exc
                 retryable = idempotent and exc.code >= 500
+                # The body is never read; release the connection now, not when the error is
+                # garbage-collected.
+                exc.close()
             except urllib.error.URLError as exc:
                 mapped, cause = self._on_url_error(exc), exc
                 retryable = idempotent
@@ -235,7 +238,8 @@ class JsonHttpClient:
                     attempt,
                     self.max_attempts,
                     delay,
-                    cause,
+                    # The mapped error: the raw HTTPError would print the server's reason text.
+                    mapped,
                 )
                 self._sleep(delay)
                 attempt += 1

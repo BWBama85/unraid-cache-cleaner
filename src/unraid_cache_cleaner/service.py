@@ -211,6 +211,7 @@ class CleanerService:
                 action="extract",
                 status=result.status,
                 size=result.size or 0,
+                observed_size=result.size,
                 message=result.message,
             )
             for result in results

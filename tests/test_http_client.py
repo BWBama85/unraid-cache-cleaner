@@ -177,6 +177,32 @@ class TaxonomyTests(unittest.TestCase):
         self.assertNotIn("SYNTHETIC-SECRET", formatted)
         self.assertIn("HTTP 401 from Demo (Unauthorized)", str(ctx.exception))
 
+    def test_a_retried_error_is_logged_without_the_server_reason_and_its_response_is_closed(self) -> None:
+        first = urllib.error.HTTPError("http://demo/thing", 503, "SYNTHETIC-SECRET", {}, io.BytesIO(b"body"))
+        closed_before_retry = []
+
+        def responder(request):
+            if not closed_before_retry:
+                closed_before_retry.append(None)
+                raise first
+            closed_before_retry[0] = first.fp is None or getattr(first.fp, "closed", False)
+            return json.dumps({"ok": True}).encode("utf-8")
+
+        client = _client(_RecordingOpener(responder))
+        client.max_attempts, client.backoff_seconds = 2, 0
+        with self.assertLogs("unraid_cache_cleaner.http_client", level="DEBUG") as logs:
+            self.assertEqual(client.get_json("/thing"), {"ok": True})
+        self.assertNotIn("SYNTHETIC-SECRET", "\n".join(logs.output))
+        self.assertIn("HTTP 503 from Demo", "\n".join(logs.output))
+        self.assertTrue(closed_before_retry[0], "the failed response is closed before the retry")
+
+    def test_the_final_error_response_is_closed(self) -> None:
+        error = _http_error(500, b"boom")
+        client = _client(_RecordingOpener(_raiser(error)))
+        with self.assertRaises(_DemoError):
+            client.get_json("/thing")
+        self.assertTrue(error.fp is None or error.fp.closed)
+
     def test_url_error_maps_to_error_class_with_base_url(self) -> None:
         client = _client(_RecordingOpener(_raiser(urllib.error.URLError("refused"))))
         with self.assertRaises(_DemoError) as ctx:

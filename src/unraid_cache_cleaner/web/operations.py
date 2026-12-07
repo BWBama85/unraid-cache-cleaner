@@ -287,8 +287,9 @@ class OperationsViewer:
             entry.update(
                 outcome=row.get("status"), outcome_message=row.get("message"),
                 outcome_at=_number(row.get("occurred_at")), outcome_id=row.get("id"),
-                # The size observed with the outcome; 0 is an older row that recorded none.
-                outcome_size=row.get("size") or None,
+                # The size measured with the outcome (0 is a measured empty volume); None when
+                # nothing was measured, as in every row recorded before the column existed.
+                outcome_size=row.get("observed_size"),
             )
         for row in ledger.get("live_outcomes", []):
             path = str(row.get("path"))
@@ -303,7 +304,7 @@ class OperationsViewer:
                 # extracted, and the latest outcome's (with the size it observed) in the
                 # latest-outcome column.
                 entry["future_mtime"] = status_source.get("message") in FUTURE_MTIME_MESSAGES
-                entry["size"] = status_source.get("size") or None
+                entry["size"] = status_source.get("observed_size")
                 entry["state"] = _OUTCOME_STATE.get(status_source.get("status")) or str(
                     status_source.get("status") or "unknown"
                 ).replace("_", " ")
@@ -337,7 +338,7 @@ class OperationsViewer:
                 return live
             if entry.get("outcome") is None:
                 return None
-            return {"status": entry["outcome"], "message": entry["outcome_message"], "size": entry["outcome_size"]}
+            return {"status": entry["outcome"], "message": entry["outcome_message"], "observed_size": entry["outcome_size"]}
         if live is None or live.get("status") not in _OUTCOME_STATE:
             return None
         stamps = [t for t in (entry["extracted_at"], entry["claimed_at"]) if t is not None]

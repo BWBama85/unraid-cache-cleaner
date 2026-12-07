@@ -261,9 +261,13 @@ class ExtractionLedgerReader(_ReadOnlyStore):
             "SELECT output_path, archive_path, created_at FROM extraction_outputs "
             "ORDER BY created_at DESC, output_path ASC"
         ).fetchall() if has_outputs else []
+        # observed_size is read as NULL from a database the service has not upgraded yet.
+        observed = "observed_size" if "observed_size" in {
+            row[1] for row in conn.execute("PRAGMA table_info(actions)")
+        } else "NULL AS observed_size"
         latest = (
-            "SELECT id, path, status, message, size, occurred_at FROM ("
-            " SELECT id, path, status, message, size, occurred_at, ROW_NUMBER() OVER ("
+            "SELECT id, path, status, message, observed_size, occurred_at FROM ("
+            f" SELECT id, path, status, message, {observed}, occurred_at, ROW_NUMBER() OVER ("
             "  PARTITION BY path ORDER BY occurred_at DESC, id DESC) AS rank"
             " FROM actions WHERE action = 'extract'{}) WHERE rank = 1 ORDER BY path"
         )
@@ -567,6 +571,9 @@ class StateStore:
                 "extractions",
                 {"size": "INTEGER", "mtime": "REAL", "token": "TEXT"},
             )
+            # The size an extract outcome measured (#117): NULL in older rows and when nothing
+            # was measured, so a measured 0 stays distinct from "not recorded".
+            self._ensure_columns("actions", {"observed_size": "INTEGER"})
             # Files produced by extraction. The deletion planner consults these
             # as first-party protected inputs (Child C) so extracted media is not
             # deleted before Radarr/Sonarr import it, even after the source
@@ -707,11 +714,12 @@ class StateStore:
         with self._connection:
             self._connection.executemany(
                 """
-                INSERT INTO actions (path, action, status, size, message, occurred_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO actions (path, action, status, size, message, occurred_at, observed_size)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
-                    (str(action.path), action.action, action.status, action.size, action.message, now)
+                    (str(action.path), action.action, action.status, action.size, action.message, now,
+                     action.observed_size)
                     for action in actions
                 ],
             )
