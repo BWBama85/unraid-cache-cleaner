@@ -169,6 +169,8 @@ class CleanupTests(_Tmp):
         html = ops.render_cleanup_html()
         self.assertNotIn("never eligible", html)
         self.assertIn("future mtime", html)
+        self.assertIn("eligible 2027-01-15 08:00:30", html)  # /data/g's real eligibility time
+        self.assertIn("at least -1m 0s old", html)
 
     def test_grace_and_age_thresholds_match_the_deletion_query(self) -> None:
         store = self.store()
@@ -237,6 +239,18 @@ class CleanupTests(_Tmp):
         payload = self._ops().cleanup_api()
         self.assertEqual((payload["candidate_count"], len(payload["candidates"])), (1001, 1001))
         self.assertIn("/data/c1000", self._ops().render_cleanup_html())
+
+    def test_the_reader_follows_the_database_file_at_its_path(self) -> None:
+        self.store().sync_candidates({Path("/data/a"): FileRecord(Path("/data/a"), 1, NOW)}, NOW)
+        reader = CleanupStateReader(self.db)
+        self.assertEqual([c["path"] for c in reader()["candidates"]], ["/data/a"])
+        aside = self.dir / "aside.sqlite3"
+        os.replace(self.db, aside)
+        self.assertIsNone(reader(), "a database moved aside reads as unavailable")
+        replacement = StateStore(self.db)
+        replacement.sync_candidates({Path("/data/b"): FileRecord(Path("/data/b"), 1, NOW)}, NOW)
+        replacement._connection.close()
+        self.assertEqual([c["path"] for c in reader()["candidates"]], ["/data/b"])
 
     def test_corrupt_db_reads_as_unavailable(self) -> None:
         self.db.write_bytes(b"not a sqlite database" * 100)
@@ -518,6 +532,17 @@ class ExtractionTests(_Tmp):
         self.assertEqual((entry["state"], entry["size"], entry["outcome_size"]), ("extracted", 50, 77))
         self.assertIn("would extract at 2027-01-15 07:59:59", ops.render_extraction_html())
         self.assertIn("77 B observed", ops.render_extraction_html())
+
+    def test_a_dry_run_after_a_deferral_leaves_the_deferral_current(self) -> None:
+        store = self.store()
+        claim = store.claim_extraction(Path("/data/re.rar"), NOW - 100, size=50, mtime=NOW - 200)
+        store.complete_extraction(Path("/data/re.rar"), [], NOW - 90, token=claim.token)
+        store.record_actions([ActionRecord(Path("/data/re.rar"), "extract", "deferred_incomplete", 60, "settling")], NOW - 50)
+        store.record_actions([ActionRecord(Path("/data/re.rar"), "extract", "would_extract", 60, "dry-run")], NOW - 1)
+        payload = self._ops().extraction_api()
+        (entry,) = payload["archives"]
+        self.assertEqual((entry["state"], entry["size"], entry["outcome"]), ("deferred", 60, "would_extract"))
+        self.assertEqual(payload["counts"], {"extracted": 0, "deferred": 1, "failed": 0})
 
     def test_a_newer_same_size_outcome_keeps_the_extracted_state(self) -> None:
         store = self.store()

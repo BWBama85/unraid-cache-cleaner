@@ -205,32 +205,43 @@ class OperationsViewer:
                 "outcome": None,
                 "outcome_message": None,
                 "outcome_at": None,
+                "outcome_size": None,
+                "live": None,
             }
+        blank = {
+            "ledger_status": None, "claimed_at": None, "extracted_at": None, "size": None, "mtime": None,
+            "future_mtime": None, "claim_expired": False, "outcome": None, "outcome_message": None,
+            "outcome_at": None, "outcome_size": None, "live": None,
+        }
         for row in ledger.get("outcomes", []):
             path = str(row.get("path"))
-            entry = merged.setdefault(
-                path,
-                {
-                    "archive_path": path, "ledger_status": None, "claimed_at": None, "extracted_at": None,
-                    "size": None, "mtime": None, "future_mtime": None, "claim_expired": False,
-                },
-            )
+            entry = merged.setdefault(path, dict(blank, archive_path=path))
             entry.update(
                 outcome=row.get("status"), outcome_message=row.get("message"),
                 outcome_at=_number(row.get("occurred_at")),
                 # The size observed with the outcome; 0 is an older row that recorded none.
                 outcome_size=row.get("size") or None,
             )
+        for row in ledger.get("live_outcomes", []):
+            path = str(row.get("path"))
+            entry = merged.setdefault(path, dict(blank, archive_path=path))
+            entry["live"] = row
         for entry in merged.values():
-            entry["outcome_current"] = self._outcome_is_current(entry)
-            if entry["outcome_current"] or entry["ledger_status"] is None:
-                # When the outcome gives the status it also gives the flag and size.
-                # Otherwise each field keeps its own source: the ledger's for the archive it
-                # claimed or extracted, and the outcome's (with the size it observed) in the
+            status_source = self._status_outcome(entry)
+            entry["outcome_current"] = status_source is not None
+            if status_source is not None:
+                # The outcome that gives the status also gives the flag and size. Otherwise
+                # each field keeps its own source: the ledger's for the archive it claimed or
+                # extracted, and the latest outcome's (with the size it observed) in the
                 # latest-outcome column.
-                entry["future_mtime"] = entry["outcome_message"] == FUTURE_MTIME_MESSAGE
-                entry["size"] = entry["outcome_size"]
-            entry["state"] = self._archive_state(entry)
+                entry["future_mtime"] = status_source.get("message") == FUTURE_MTIME_MESSAGE
+                entry["size"] = status_source.get("size") or None
+                entry["state"] = _OUTCOME_STATE.get(status_source.get("status")) or str(
+                    status_source.get("status") or "unknown"
+                ).replace("_", " ")
+            else:
+                entry["state"] = self._ledger_state(entry)
+            del entry["live"]
             stamps = [t for t in (entry["extracted_at"], entry["claimed_at"], entry["outcome_at"]) if t is not None]
             entry["last_change"] = max(stamps) if stamps else None
             for key in ("claimed_at", "extracted_at", "outcome_at", "last_change"):
@@ -238,34 +249,34 @@ class OperationsViewer:
         return sorted(merged.values(), key=lambda e: (-(e["last_change"] or 0), e["archive_path"]))
 
     @staticmethod
-    def _outcome_is_newer(entry: dict) -> bool:
-        """Whether the latest outcome was recorded after the ledger row's last stamp (or
-        there is no ledger row)."""
+    def _status_outcome(entry: dict) -> Optional[dict]:
+        """The recorded outcome that gives the archive's status, or ``None`` when the ledger
+        row does. With a ledger row, only a live deferral or failure recorded after the row's
+        last stamp does (a new download reusing an extracted path): a dry run's
+        ``would_extract`` does not consult the ledger, so it never decides the status, and a
+        dry run after a deferral leaves that deferral current. Without a ledger row, the
+        latest live outcome does, else the latest outcome (a dry run's)."""
 
+        live = entry.get("live")
+        if entry["ledger_status"] is None:
+            if live is not None:
+                return live
+            if entry.get("outcome") is None:
+                return None
+            return {"status": entry["outcome"], "message": entry["outcome_message"], "size": entry["outcome_size"]}
+        if live is None or live.get("status") not in _OUTCOME_STATE:
+            return None
         stamps = [t for t in (entry["extracted_at"], entry["claimed_at"]) if t is not None]
-        if entry["ledger_status"] is None or not stamps:
-            return True
-        return entry["outcome_at"] is not None and entry["outcome_at"] > max(stamps)
-
-    @classmethod
-    def _outcome_is_current(cls, entry: dict) -> bool:
-        """A deferral or failure recorded after the ledger row describes the archive's
-        status now (a new download reusing an extracted path); otherwise the ledger does.
-        A dry run's ``would_extract`` never does: a dry run does not consult the ledger, so
-        it reports an already-extracted archive the same way."""
-
-        return entry.get("outcome") in _OUTCOME_STATE and cls._outcome_is_newer(entry)
+        live_at = _number(live.get("occurred_at"))
+        return live if not stamps or (live_at is not None and live_at > max(stamps)) else None
 
     @staticmethod
-    def _archive_state(entry: dict) -> str:
-        if entry["outcome_current"]:
-            return _OUTCOME_STATE[entry["outcome"]]
+    def _ledger_state(entry: dict) -> str:
         if entry["ledger_status"] == EXTRACTED:
             return EXTRACTED
         if entry["ledger_status"] == "claimed":
             return "claim expired" if entry["claim_expired"] else "claimed"
-        outcome = entry.get("outcome")
-        return _OUTCOME_STATE.get(outcome) or str(outcome or "unknown").replace("_", " ")
+        return "unknown"
 
     def _output(self, row: dict, now: float) -> dict:
         created = _number(row.get("created_at"))

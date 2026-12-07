@@ -345,6 +345,8 @@ class GuardDecisionTests(unittest.TestCase):
             'u="sftp://h/x"; printf x > /tmp/u.txt',
             "printf '%s\\n' 'example; git clone ssh://example/repo' > /tmp/example.txt",
             "git remote set-url origin ssh://git@github.com/o/r.git; printf x > /tmp/u.txt",
+            "echo 'ssh://git.example/tools/ssh' > /tmp/u.txt",
+            "echo https://ssh.example/scp/sftp > /tmp/u.txt",
         ):
             with self.subTest(command=command):
                 self.assertEqual(decide(command), "allow")

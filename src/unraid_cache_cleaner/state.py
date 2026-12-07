@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import secrets
 import sqlite3
 import threading
@@ -10,6 +11,7 @@ import time
 from pathlib import Path
 from typing import Callable, Optional, Sequence, TypeVar
 
+from .extractor import WOULD_EXTRACT
 from .models import (
     CLAIM_BUSY,
     CLAIM_DONE,
@@ -100,6 +102,7 @@ class _ReadOnlyStore:
         self._db_path = db_path
         self._lock = threading.Lock()
         self._conn: Optional[sqlite3.Connection] = None
+        self._identity: Optional[tuple] = None
 
     def _read(self, query: Callable[[sqlite3.Connection], T]) -> Optional[T]:
         """Run ``query`` inside one read transaction (a single WAL snapshot, so related
@@ -119,8 +122,20 @@ class _ReadOnlyStore:
                 return None
 
     def _ensure_conn(self) -> Optional[sqlite3.Connection]:
-        if self._conn is not None:
+        # The connection is reused only while the path still names the file it opened: a
+        # database moved aside reads as unavailable, and one replaced at the path is reopened.
+        try:
+            st = os.stat(self._db_path)
+            identity: Optional[tuple] = (st.st_dev, st.st_ino)
+        except OSError:
+            identity = None
+        if self._conn is not None and identity == self._identity:
             return self._conn
+        if self._conn is not None:
+            self._conn.close()
+            self._conn = None
+        if identity is None:
+            return None
         try:
             uri = self._db_path.absolute().as_uri() + "?mode=ro"
             conn = sqlite3.connect(
@@ -131,7 +146,7 @@ class _ReadOnlyStore:
             conn.execute("PRAGMA query_only=ON")
         except (sqlite3.DatabaseError, ValueError):
             return None
-        self._conn = conn
+        self._conn, self._identity = conn, identity
         return conn
 
 
@@ -232,17 +247,22 @@ class ExtractionLedgerReader(_ReadOnlyStore):
             "SELECT output_path, archive_path, created_at FROM extraction_outputs "
             "ORDER BY created_at DESC, output_path ASC"
         ).fetchall()
-        # Each archive's latest extract action: the newest occurred_at, the newest id on a tie.
-        outcomes = conn.execute(
+        latest = (
             "SELECT path, status, message, size, occurred_at FROM ("
             " SELECT path, status, message, size, occurred_at, ROW_NUMBER() OVER ("
             "  PARTITION BY path ORDER BY occurred_at DESC, id DESC) AS rank"
-            " FROM actions WHERE action = 'extract') WHERE rank = 1 ORDER BY path"
-        ).fetchall()
+            " FROM actions WHERE action = 'extract'{}) WHERE rank = 1 ORDER BY path"
+        )
+        # Each archive's latest extract action (newest occurred_at, newest id on a tie), and
+        # its latest live one: a dry run's would_extract never consults the ledger, so it is
+        # shown as an observation but never decides the status.
+        outcomes = conn.execute(latest.format("")).fetchall()
+        live = conn.execute(latest.format(" AND status != ?"), (WOULD_EXTRACT,)).fetchall()
         return {
             "archives": [dict(row) for row in archives],
             "outputs": [dict(row) for row in outputs],
             "outcomes": [dict(row) for row in outcomes],
+            "live_outcomes": [dict(row) for row in live],
         }
 
 

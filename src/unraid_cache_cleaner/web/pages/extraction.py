@@ -97,8 +97,9 @@ def render_extraction_html(payload: Optional[dict], *, nav: Optional[NavItems] =
             body.append(
                 '<p class="sub">Newest first. The status is the ledger&#x27;s for claimed and extracted '
                 "archives unless the service recorded a deferral or failure after it (deferrals and "
-                "failures leave no ledger row). The claimed, extracted and size columns describe the "
-                "archive the ledger recorded; the last column is the latest outcome the service "
+                "failures leave no ledger row). The claimed and extracted times are always the ledger&#x27;s; "
+                "the size follows the status (the ledger&#x27;s archive, or the deferral or failure that "
+                "replaced its status). The last column is the latest outcome the service "
                 "recorded, with its time and the size it observed. A dry run reports every archive "
                 "it would extract, extracted ones included. The one-shot <code>extract</code> command "
                 "records no outcome.</p>"

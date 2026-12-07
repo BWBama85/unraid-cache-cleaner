@@ -18,7 +18,9 @@ def _duration(seconds: object) -> str:
         total = int(round(float(seconds)))  # type: ignore[arg-type]
     except (TypeError, ValueError):
         return "?"
-    days, rest = divmod(max(total, 0), 86400)
+    if total < 0:
+        return "-" + _duration(-total)
+    days, rest = divmod(total, 86400)
     hours, rest = divmod(rest, 3600)
     minutes, secs = divmod(rest, 60)
     if days:
@@ -103,10 +105,12 @@ def _candidate_row(row: dict) -> str:
         )
     else:
         status = _tag("eligible", "keep") if row.get("eligible") else _tag("waiting", "unknown")
-        if row.get("future_mtime"):
-            status += " " + _tag("future mtime", "bad")
         left = row.get("age_remaining_seconds") or 0
         age = "reached" if not left else f"{_esc(_duration(left))} left"
+        if row.get("future_mtime"):
+            status += " " + _tag("future mtime", "bad")
+            if not row.get("eligible"):
+                age += f'; eligible {_esc(_stamp(row.get("eligible_at")))} at the earliest'
     grace_left = row.get("grace_remaining_seconds") or 0
     grace = "passed" if not grace_left else f"{_esc(_duration(grace_left))} left"
     return (

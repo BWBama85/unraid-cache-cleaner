@@ -82,9 +82,11 @@ PY_WRITE = re.compile(r"\bopen\s*\([^)]*['\"][rbt]*[wax+][rbt+]*['\"]|\.write_(?
                       r"|\bos\.(?:truncate|ftruncate|open|write)\s*\("
                       r"|\bos\.(?:replace|rename|chmod)\s*\(|\bshutil\.(?:copy\w*|move)\s*\(")
 PROTECTED = re.compile(r"(?:\.claude/(?:settings(?:\.local)?\.json|scripts/no-delete-guard\.py)|tests/test_no_delete_guard\.py)(?![\w.-])")
-# The client by name or path (not a URL scheme: "ssh:" followed by "//"), rsync to host:path, rsync://.
-REMOTE = re.compile(r"(?<![\w.-])(?:[\w.~/-]*/)?(?:ssh|scp|sftp)(?![\w./-]|://)"
-                    r"|\brsync\b[^\n;|&]*\s['\"]?(?:\[[0-9A-Fa-f:.%]+\]|[\w.@-]+):|\brsync://")
+# The client by name or path, matched after URL literals are blanked (#131: a URL, its host and
+# its path are text), and rsync to host:path or rsync://, matched on the text as written.
+CLIENT = re.compile(r"(?<![\w.-])(?:[\w.~/-]*/)?(?:ssh|scp|sftp)(?![\w./-])")
+URL_LITERAL = re.compile(r"(?<![\w.+-])[A-Za-z][\w+.-]*://[^\s;&|()<>'\"`]*")
+RSYNC = re.compile(r"\brsync\b[^\n;|&]*\s['\"]?(?:\[[0-9A-Fa-f:.%]+\]|[\w.@-]+):|\brsync://")
 REMOTE_RULES = (
     ("delete command", re.compile(DELETE_WORD + r"|(?<![\w.-])truncate(?![\w.-])")),
     ("find -delete", re.compile(r"(?<![\w-])-delete(?![\w-])")),
@@ -703,7 +705,8 @@ def ansi_c_value(body: str) -> str:
 
 
 def reaches_remote(text: str) -> bool:
-    return bool(REMOTE.search(re.sub(r"\\\r?\n", " ", text)))
+    text = re.sub(r"\\\r?\n", " ", text)
+    return bool(CLIENT.search(URL_LITERAL.sub(" ", text)) or RSYNC.search(text))
 
 
 def remote_problems(text: str) -> list[str]:
