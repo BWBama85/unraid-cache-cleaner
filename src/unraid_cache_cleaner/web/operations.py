@@ -15,7 +15,7 @@ import time
 from typing import Callable, Dict, List, Optional
 from urllib.parse import parse_qs
 
-from ..extractor import DEFERRED_INCOMPLETE, EXTRACTED, FAILED, FUTURE_MTIME_MESSAGE
+from ..extractor import DEFERRED_INCOMPLETE, EXTRACTED, FAILED, FUTURE_MTIME_MESSAGES
 from ..logbuffer import RingBufferHandler
 from ..state import CLAIM_TTL_SECONDS
 from .components import _number
@@ -302,7 +302,7 @@ class OperationsViewer:
                 # each field keeps its own source: the ledger's for the archive it claimed or
                 # extracted, and the latest outcome's (with the size it observed) in the
                 # latest-outcome column.
-                entry["future_mtime"] = status_source.get("message") == FUTURE_MTIME_MESSAGE
+                entry["future_mtime"] = status_source.get("message") in FUTURE_MTIME_MESSAGES
                 entry["size"] = status_source.get("size") or None
                 entry["state"] = _OUTCOME_STATE.get(status_source.get("status")) or str(
                     status_source.get("status") or "unknown"

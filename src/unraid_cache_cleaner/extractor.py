@@ -47,10 +47,17 @@ DEFERRED_INCOMPLETE = "deferred_incomplete"
 SKIPPED_PRESENT = "skipped_present"
 FAILED = "failed"
 
-#: The deferral message when a volume's mtime is ahead of the clock (#112): the settle
-#: check cannot pass until that time does. The web extraction page keys its
-#: "future mtime" flag on it, since such an archive is never claimed into the ledger.
-FUTURE_MTIME_MESSAGE = "newest volume mtime is in the future; deferred until it passes"
+#: The deferral message when a volume's mtime is ahead of the clock (#112). It states what was
+#: observed, not a deadline: with a negative EXTRACT_MIN_AGE_SECONDS the settle check can pass
+#: before that time does. The web extraction page keys its "future mtime" flag on it, since such
+#: an archive is never claimed into the ledger.
+FUTURE_MTIME_MESSAGE = "newest volume mtime is in the future and the minimum-age check has not passed; deferred"
+
+#: Every wording of that message an outcome may have been recorded with.
+FUTURE_MTIME_MESSAGES = (
+    FUTURE_MTIME_MESSAGE,
+    "newest volume mtime is in the future; deferred until it passes",
+)
 
 
 class ExtractorError(RuntimeError):

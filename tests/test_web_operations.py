@@ -272,6 +272,7 @@ class CleanupTests(_Tmp):
                                                    "size": 1, "message": "MSG"}])).replace('"MSG"', "1e400"),
             json.dumps(dict(self.REPORT, actions=[{"path": "/d/a", "action": "delete", "status": "deleted",
                                                    "size": 10**400, "message": ""}])),
+            "[" * 100000 + "]" * 100000,
         )
         for bad in bad_reports:
             with self.subTest(report=bad[:40]):
@@ -552,6 +553,26 @@ class ExtractionTests(_Tmp):
         self.assertNotIn(token, raw.decode("utf-8"))
         self.assertNotIn(token, page.decode("utf-8"))
         self.assertNotIn("token", raw.decode("utf-8"))
+
+    def test_a_negative_extract_minimum_age_extracts_a_future_dated_archive_without_waiting(self) -> None:
+        with tx._Fixture() as fx:
+            archive = fx.write_rar("rel/movie.rar")
+            os.utime(archive, (NOW + 90, NOW + 90))
+            config = fx.config(extract_min_age_seconds=-60)
+            early = Extractor(config, tool=tx.FakeTool(), clock=lambda: NOW).extract_all((fx.watch_root,), dry_run=True)
+            later = Extractor(config, tool=tx.FakeTool(), clock=lambda: NOW + 30).extract_all((fx.watch_root,), dry_run=True)
+        self.assertEqual((early[0].status, early[0].message), ("deferred_incomplete", FUTURE_MTIME_MESSAGE))
+        self.assertNotIn("until it passes", FUTURE_MTIME_MESSAGE)
+        self.assertEqual(later[0].status, "would_extract", "the age check passes 30 s in, mtime still ahead")
+
+    def test_an_outcome_with_the_earlier_wording_is_still_flagged(self) -> None:
+        self.store().record_actions(
+            [ActionRecord(Path("/data/old.rar"), "extract", "deferred_incomplete", 0,
+                          "newest volume mtime is in the future; deferred until it passes")],
+            NOW - 1,
+        )
+        (entry,) = self._ops().extraction_api()["archives"]
+        self.assertTrue(entry["future_mtime"])
 
     def test_future_mtime_archive_is_flagged_from_the_real_deferral(self) -> None:
         with tx._Fixture() as fx:

@@ -116,7 +116,7 @@ def _parse_report(fd: int, path: Path, label: str) -> Optional[dict]:
         return None
     try:
         data = json.loads(text)
-    except (json.JSONDecodeError, ValueError, UnicodeDecodeError):
+    except (json.JSONDecodeError, ValueError, UnicodeDecodeError, RecursionError):
         LOGGER.warning("%s at %s is not valid JSON; showing empty state", label, path)
         return None
     if not isinstance(data, dict):
