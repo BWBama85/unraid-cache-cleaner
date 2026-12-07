@@ -257,13 +257,22 @@ class CleanupTests(_Tmp):
         )
         self.assertEqual(len(only_db["candidates"]), 1)
 
-    def test_a_malformed_report_does_not_hide_the_database_half(self) -> None:
-        (self.dir / "last-run.json").write_text(json.dumps({"actions": 1, "watch_roots": 5}))
+    def test_a_malformed_report_is_unavailable_and_does_not_hide_the_database_half(self) -> None:
         self.store().sync_candidates({Path("/data/x"): FileRecord(Path("/data/x"), 1, NOW)}, NOW)
-        html = self._ops().render_cleanup_html()
-        self.assertIn("could not be read", html)
-        self.assertIn("/data/x", html)
-        self.assertNotIn("state database is not available", html)
+        for bad in ({"actions": 1, "watch_roots": 5}, {}, dict(self.REPORT, eligible_count="1")):
+            with self.subTest(report=bad):
+                (self.dir / "last-run.json").write_text(json.dumps(bad))
+                with _serve(self._ops()) as base:
+                    api = json.loads(_fetch(base + "/api/cleanup")[2])
+                    html = _fetch(base + "/cleanup")[2].decode("utf-8")
+                self.assertEqual(
+                    (api["available"], api["report_available"], api["report_malformed"], api["report"]),
+                    (False, False, True, None),
+                )
+                self.assertTrue(api["state_available"])
+                self.assertIn("could not be read", html)
+                self.assertIn("/data/x", html)
+                self.assertNotIn("Last run started", html)
 
     def test_grace_remaining_counts_down_to_the_grace_boundary(self) -> None:
         self.store().sync_candidates({Path("/data/new"): FileRecord(Path("/data/new"), 1, NOW - 10 * MIN_AGE)}, NOW - 100)
@@ -881,6 +890,22 @@ class LogsPageTests(unittest.TestCase):
         self.assertIn('name="next" value="/logs"', page[2].decode("utf-8"), "unlocking returns to Logs")
         self.assertEqual(ok[0], 200)
         self.assertIn(b"/m/x.mkv", ok[2])
+
+    def test_credentials_carried_in_a_configured_url_are_redacted(self) -> None:
+        secrets = cli._url_credentials("http://proxy:it's%20private@qbittorrent:8080", "", "http://plex:32400")
+        handler = RingBufferHandler(10, secrets=secrets)
+        try:
+            raise OSError("cannot reach http://proxy:it's%20private@qbittorrent:8080 (it's private)")
+        except OSError:
+            record = _record("unraid_cache_cleaner.service", logging.ERROR, "scan failed")
+            record.exc_info = sys.exc_info()
+            handler.handle(record)
+        with _serve(OperationsViewer(log_buffer=handler, clock=lambda: NOW)) as base:
+            bodies = (_fetch(base + "/api/logs")[2], _fetch(base + "/logs")[2])
+        for body in bodies:
+            self.assertNotIn(b"private", body)
+            self.assertNotIn(b"it's", body)
+            self.assertNotIn(b"it&#x27;s", body)
 
     def test_credentials_in_a_service_url_are_redacted(self) -> None:
         handler = RingBufferHandler(10, secrets=("app-password",))

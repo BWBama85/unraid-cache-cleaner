@@ -45,6 +45,34 @@ def _iso(epoch: Optional[float]) -> Optional[str]:
         return None
 
 
+def _is_run_report(value: object) -> bool:
+    """Whether ``value`` has the shape ``CleanerService.write_report`` publishes: every field,
+    with its type. Anything else (an empty object, a wrong type) is not a usable run report."""
+
+    if not isinstance(value, dict):
+        return False
+    numbers = ("started_at", "finished_at")
+    counts = ("torrent_count", "protected_dir_count", "tracked_file_count", "scanned_file_count",
+              "orphan_candidate_count", "eligible_count")
+    lists = ("watch_roots", "actions", "warnings", "errors")
+
+    def is_number(item: object) -> bool:
+        return isinstance(item, (int, float)) and not isinstance(item, bool)
+
+    return (
+        all(is_number(value.get(key)) for key in numbers)
+        and all(isinstance(value.get(key), int) and not isinstance(value.get(key), bool) for key in counts)
+        and isinstance(value.get("dry_run"), bool)
+        and all(isinstance(value.get(key), list) for key in lists)
+        and all(isinstance(item, str) for key in ("watch_roots", "warnings", "errors") for item in value[key])
+        and all(
+            isinstance(item, dict) and isinstance(item.get("path"), str) and isinstance(item.get("action"), str)
+            and isinstance(item.get("status"), str) and isinstance(item.get("size"), int)
+            for item in value["actions"]
+        )
+    )
+
+
 #: How an archive's latest recorded outcome reads when the ledger has no row for it.
 _OUTCOME_STATE = {DEFERRED_INCOMPLETE: "deferred", FAILED: "failed"}
 
@@ -124,15 +152,20 @@ class OperationsViewer:
 
     def cleanup_api(self) -> dict:
         now = self._clock()
-        report = self._call(self._report, "cleanup run report")
+        raw = self._call(self._report, "cleanup run report")
+        report = raw if _is_run_report(raw) else None
+        if raw is not None and report is None:
+            LOGGER.warning("cleanup run report does not have the shape the service writes; showing it as unreadable")
         state = self._call(self._cleanup_state, "cleanup state")
         state = state if isinstance(state, dict) else None
         candidates = [self._candidate(row, now) for row in (state or {}).get("candidates", [])]
         return {
             # #116: false when either source is missing; each half is still returned on its own.
-            "available": isinstance(report, dict) and state is not None,
-            "report_available": isinstance(report, dict),
-            "report": report if isinstance(report, dict) else None,
+            "available": report is not None and state is not None,
+            "report_available": report is not None,
+            # A report file that exists but is not a run report the service writes.
+            "report_malformed": raw is not None and report is None,
+            "report": report,
             "state_available": state is not None,
             "now": now,
             "orphan_grace_seconds": self._grace,

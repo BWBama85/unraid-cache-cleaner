@@ -8,6 +8,7 @@ import sqlite3
 import sys
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
+from urllib.parse import unquote, urlsplit
 
 from . import logbuffer
 from .arr import ArrClientError, RadarrClient, SonarrClient
@@ -93,6 +94,24 @@ def _safe_print(text: str) -> None:
     except UnicodeEncodeError:
         encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
         print(text.encode(encoding, "replace").decode(encoding))
+
+
+def _url_credentials(*urls: str) -> List[str]:
+    """The user name and password a service URL carries (``scheme://user:pass@host``), as
+    written and percent-decoded, so the log buffer redacts them however an error quotes it."""
+
+    found: List[str] = []
+    for url in urls:
+        try:
+            netloc = urlsplit(url).netloc
+        except ValueError:
+            continue
+        userinfo, at, _host = netloc.rpartition("@")
+        if not at:
+            continue
+        for part in (userinfo, *userinfo.split(":", 1)):
+            found.extend(value for value in (part, unquote(part)) if value)
+    return found
 
 
 def configure_logging(level: str, buffer_lines: int = 0, secrets: Sequence[str] = ()) -> None:
@@ -478,6 +497,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             config.radarr_api_key,
             config.sonarr_api_key,
             config.web_action_token,
+            *_url_credentials(config.qbittorrent_url, config.plex_url, config.radarr_url, config.sonarr_url),
         ),
     )
     logger = logging.getLogger(__name__)

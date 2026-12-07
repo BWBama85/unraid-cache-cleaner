@@ -186,14 +186,13 @@ def render_cleanup_html(payload: Optional[dict], *, nav: Optional[NavItems] = No
     payload = payload or {}
     body: List[str] = ["<h1>Cleanup</h1>"]
     report = payload.get("report")
-    if isinstance(report, dict):
-        try:
-            body.append(_run_summary(report))
-        except Exception:  # noqa: BLE001 — a malformed report must not hide the database half
-            body.append(
-                '<div class="err">The last-run report could not be read: it does not have the '
-                "shape the service writes.</div>"
-            )
+    if payload.get("report_malformed"):
+        body.append(
+            '<div class="err">The last-run report could not be read: it does not have the shape '
+            "the service writes. The database half below is unaffected.</div>"
+        )
+    elif isinstance(report, dict):
+        body.append(_run_summary(report))
     else:
         body.append(
             '<div class="empty">No cleanup run recorded yet — the service writes one after its '
