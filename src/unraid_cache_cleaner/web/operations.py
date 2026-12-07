@@ -10,6 +10,7 @@ never raises into the server.
 from __future__ import annotations
 
 import logging
+import math
 import time
 from typing import Callable, Dict, List, Optional
 from urllib.parse import parse_qs
@@ -57,7 +58,14 @@ def _is_run_report(value: object) -> bool:
     lists = ("watch_roots", "actions", "warnings", "errors")
 
     def is_number(item: object) -> bool:
-        return isinstance(item, (int, float)) and not isinstance(item, bool)
+        # A real, renderable time: finite and within what the clock functions accept.
+        if not isinstance(item, (int, float)) or isinstance(item, bool):
+            return False
+        try:
+            time.gmtime(item)
+        except (OverflowError, OSError, ValueError):
+            return False
+        return math.isfinite(item)
 
     return (
         all(is_number(value.get(key)) for key in numbers)

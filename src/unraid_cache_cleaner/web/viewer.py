@@ -26,7 +26,9 @@ ReportProvider = Callable[[], Optional[dict]]
 ActionHistoryProvider = Callable[[], Optional[List[dict]]]
 
 
-def file_report_provider(path: Path, *, label: str = "Plex duplicate report") -> ReportProvider:
+def file_report_provider(
+    path: Path, *, label: str = "Plex duplicate report", malformed: Optional[dict] = None
+) -> ReportProvider:
     """A provider that reads and parses the on-disk report at ``path``.
 
     Returns ``None`` — an empty-state signal, never an exception — when the file
@@ -58,6 +60,10 @@ def file_report_provider(path: Path, *, label: str = "Plex duplicate report") ->
             if entry is not None and entry[0] == key:
                 return entry[1]
             value = _parse_report(fd, path, label)
+            if value is None:
+                # The file is there but is not a JSON object: ``malformed`` lets a caller tell
+                # that apart from a missing file (the Plex viewer keeps ``None`` for both).
+                value = malformed
             cache["entry"] = (key, value)
             return value
         finally:

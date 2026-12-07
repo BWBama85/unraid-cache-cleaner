@@ -1191,7 +1191,8 @@ def _default_operations(config: Config) -> OperationsViewer:
 
     ledger = ExtractionLedgerReader(config.state_db_path)
     return OperationsViewer(
-        report=file_report_provider(config.report_path, label="cleanup run report"),
+        # An unreadable file reads as {}, which the cleanup view reports as malformed.
+        report=file_report_provider(config.report_path, label="cleanup run report", malformed={}),
         cleanup_state=CleanupStateReader(config.state_db_path, limit=_ACTION_HISTORY_LIMIT),
         extraction_ledger=ledger,
         extraction_has_rows=ledger.has_ledger_rows,

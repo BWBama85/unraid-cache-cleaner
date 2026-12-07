@@ -148,7 +148,7 @@ class CleanupTests(_Tmp):
 
     def _ops(self, now: float = NOW) -> OperationsViewer:
         return OperationsViewer(
-            report=file_report_provider(self.dir / "last-run.json", label="cleanup run report"),
+            report=file_report_provider(self.dir / "last-run.json", label="cleanup run report", malformed={}),
             cleanup_state=CleanupStateReader(self.db),
             orphan_grace_seconds=GRACE,
             min_file_age_seconds=MIN_AGE,
@@ -258,12 +258,24 @@ class CleanupTests(_Tmp):
         self.assertEqual(len(only_db["candidates"]), 1)
 
     def test_a_malformed_report_is_unavailable_and_does_not_hide_the_database_half(self) -> None:
+        from unraid_cache_cleaner.web import server
+
         self.store().sync_candidates({Path("/data/x"): FileRecord(Path("/data/x"), 1, NOW)}, NOW)
-        for bad in ({"actions": 1, "watch_roots": 5}, {}, dict(self.REPORT, eligible_count="1")):
-            with self.subTest(report=bad):
-                (self.dir / "last-run.json").write_text(json.dumps(bad))
-                with _serve(self._ops()) as base:
-                    api = json.loads(_fetch(base + "/api/cleanup")[2])
+        config = mock.Mock(
+            report_path=self.dir / "last-run.json", state_db_path=self.db, orphan_grace_seconds=GRACE,
+            min_file_age_seconds=MIN_AGE, extract_enabled=False, extract_protect_seconds=PROTECT,
+        )
+        bad_reports = (
+            json.dumps({"actions": 1, "watch_roots": 5}), "{}", json.dumps(dict(self.REPORT, eligible_count="1")),
+            "[]", '{"started_at": 1', json.dumps(self.REPORT).replace(str(NOW - 10), "1e400"),
+        )
+        for bad in bad_reports:
+            with self.subTest(report=bad[:40]):
+                (self.dir / "last-run.json").write_text(bad)
+                # The production wiring, so a decode failure reads as malformed too.
+                with _serve(server._default_operations(config)) as base:
+                    raw = _fetch(base + "/api/cleanup")[2]
+                    api = json.loads(raw, parse_constant=lambda name: self.fail(f"non-standard JSON {name}"))
                     html = _fetch(base + "/cleanup")[2].decode("utf-8")
                 self.assertEqual(
                     (api["available"], api["report_available"], api["report_malformed"], api["report"]),
