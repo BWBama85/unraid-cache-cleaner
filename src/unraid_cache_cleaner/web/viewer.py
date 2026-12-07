@@ -50,8 +50,9 @@ def file_report_provider(
     ``validate`` rejects a JSON object without the expected shape, and ``malformed`` is
     returned (a fresh copy per file version) for a file that is there but unusable, so a
     caller can tell it from a missing one. Each version is parsed, and warned about, once:
-    one request populates the cache while concurrent ones wait for it, and only the newest
-    version is published, so a slow read of an older version cannot replace a newer one.
+    one request populates the cache while concurrent ones wait for it, and a version is
+    published only if the path still names it after the read, so a slow read of a version
+    replaced meanwhile cannot displace the current one.
     """
 
     cache: dict = {}  # {"entry": ((mtime, size), Optional[dict])}
@@ -82,8 +83,8 @@ def file_report_provider(
                     value, problem = None, "does not have the expected shape"
                 if value is None and malformed is not None:
                     value = dict(malformed)
-                if entry is not None and key[0] < entry[0][0]:
-                    return value  # an older version read late: neither published nor warned
+                if not _still_current(path, stat):
+                    return value  # replaced while it was read: neither published nor warned
                 if problem:
                     LOGGER.warning("%s at %s %s; showing it as unavailable", label, path, problem)
                 cache["entry"] = (key, value)
@@ -92,6 +93,19 @@ def file_report_provider(
             os.close(fd)
 
     return provide
+
+
+def _still_current(path: Path, opened: os.stat_result) -> bool:
+    """Whether ``path`` still names the version that was opened and read, so a slow read of a
+    version that has since been replaced is not published over the current one."""
+
+    try:
+        now = os.stat(path)
+    except OSError:
+        return False
+    return (now.st_dev, now.st_ino, now.st_mtime_ns, now.st_size) == (
+        opened.st_dev, opened.st_ino, opened.st_mtime_ns, opened.st_size
+    )
 
 
 def _open_regular(path: Path) -> Optional[Tuple[int, os.stat_result]]:

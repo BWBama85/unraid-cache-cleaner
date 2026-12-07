@@ -301,14 +301,21 @@ class OperationsViewer:
         for entry in merged.values():
             status_source = self._status_outcome(entry)
             entry["outcome_current"] = status_source is not None
-            # A deferral or failure recorded after the ledger row (a replacement download at
-            # the same path, or a dry run, which never consults the ledger): shown beside the
-            # ledger's status, never in place of it.
-            entry["newer_outcome"] = bool(
+            # The latest deferral or failure recorded after the ledger row (a replacement download
+            # at the same path, or a dry run's check, which never consults the ledger), even if a
+            # later dry run's would_extract followed it: shown beside the ledger's status with
+            # its reason, never in place of it.
+            live = entry.get("live")
+            newer = (
                 entry["ledger_status"] is not None
-                and entry.get("outcome") in _OUTCOME_STATE
-                and self._outcome_is_newer(entry)
+                and live is not None
+                and live.get("status") in _OUTCOME_STATE
+                and self._is_after_ledger(entry, _number(live.get("occurred_at")))
             )
+            entry["newer_outcome"] = bool(newer)
+            entry["newer_status"] = live.get("status") if newer else None
+            entry["newer_message"] = live.get("message") if newer else None
+            entry["newer_at"] = _number(live.get("occurred_at")) if newer else None
             if status_source is not None:
                 # Only an archive the ledger does not hold takes its status from an outcome,
                 # and then also its flag and size.
@@ -328,14 +335,14 @@ class OperationsViewer:
             del entry["live"]
             stamps = [t for t in (entry["extracted_at"], entry["claimed_at"], entry["outcome_at"]) if t is not None]
             entry["last_change"] = max(stamps) if stamps else None
-            for key in ("claimed_at", "extracted_at", "outcome_at", "status_at", "last_change"):
+            for key in ("claimed_at", "extracted_at", "outcome_at", "status_at", "newer_at", "last_change"):
                 entry[key + "_iso"] = _iso(entry[key])
         return sorted(merged.values(), key=lambda e: (-(e["last_change"] or 0), e["archive_path"]))
 
     @staticmethod
-    def _outcome_is_newer(entry: dict) -> bool:
+    def _is_after_ledger(entry: dict, when: Optional[float]) -> bool:
         stamps = [s for s in (entry["extracted_at"], entry["claimed_at"]) if s is not None]
-        return entry.get("outcome_at") is not None and (not stamps or entry["outcome_at"] > max(stamps))
+        return when is not None and (not stamps or when > max(stamps))
 
     @staticmethod
     def _status_outcome(entry: dict) -> Optional[dict]:

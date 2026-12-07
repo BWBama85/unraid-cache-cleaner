@@ -16,7 +16,7 @@ REDACTED = "[redacted]"
 
 #: The user information of a URL (``scheme://user:password@host``): a service URL can carry
 #: its own credentials, and a connection error quotes the URL.
-_URL_USERINFO = re.compile(r"(?<=://)[^/\s@'\"]+@")
+_URL_USERINFO = re.compile(r"(?<=://)[^/\s@\"<>]+@")  # an apostrophe is legal in user information
 
 
 def _secret_forms(secrets: Iterable[str]) -> List[str]:

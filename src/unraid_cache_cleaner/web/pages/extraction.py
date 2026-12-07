@@ -27,7 +27,11 @@ def _archive_row(row: dict) -> str:
         tags += " " + _tag("future mtime", "bad")
     if row.get("newer_outcome"):
         # Recorded after the ledger row: a replacement download, or a dry run's check.
-        tags += " " + _tag(f'newer: {str(row.get("outcome")).replace("_", " ")}', "unknown")
+        tags += " " + _tag(f'newer: {str(row.get("newer_status")).replace("_", " ")}', "unknown")
+        reason = f'at {_esc(_stamp(row.get("newer_at")))}'
+        if row.get("newer_message"):
+            reason += f': {_esc(row.get("newer_message"))}'
+        tags += f'<br><span class="sub">{reason}</span>'
     if row.get("status_id") is not None and row.get("status_id") != row.get("outcome_id"):
         # The status was set by an earlier outcome than the latest one shown: give its reason.
         reason = f'since {_esc(_stamp(row.get("status_at")))}'

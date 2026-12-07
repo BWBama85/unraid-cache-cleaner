@@ -389,20 +389,41 @@ class CleanupTests(_Tmp):
                 thread.join(10)
         self.assertEqual(len(logs.output), 1, logs.output)
 
-    def test_a_late_read_of_an_older_version_neither_replaces_nor_rewarns(self) -> None:
+    def test_a_read_overtaken_by_a_replacement_neither_publishes_nor_warns(self) -> None:
+        from unraid_cache_cleaner.web import viewer
+
+        report = self.dir / "last-run.json"
+        report.write_text('{"a": 1}')
+        provider = file_report_provider(report, label="cleanup run report", malformed={}, validate=is_run_report)
+        real_parse = viewer._parse_report
+
+        def parse_then_replace(fd):
+            result = real_parse(fd)
+            replacement = self.dir / "next.json"
+            replacement.write_text('{"b": 22}')
+            os.replace(replacement, report)  # the writer publishes a new version mid-read
+            return result
+
+        with self.assertLogs("unraid_cache_cleaner.web", level="WARNING") as logs:
+            with mock.patch.object(viewer, "_parse_report", side_effect=parse_then_replace):
+                self.assertEqual(provider(), {})  # the version it read, not published
+            self.assertEqual(provider(), {})  # the current version, published and warned once
+            self.assertEqual(provider(), {})
+        self.assertEqual(len(logs.output), 1, logs.output)
+        self.assertIn("does not have the expected shape", logs.output[0])
+
+    def test_a_restored_report_with_an_earlier_mtime_is_cached_and_warned_once(self) -> None:
         report = self.dir / "last-run.json"
         provider = file_report_provider(report, label="cleanup run report", malformed={}, validate=is_run_report)
         with self.assertLogs("unraid_cache_cleaner.web", level="WARNING") as logs:
             report.write_text('{"b": 2}')
             os.utime(report, (NOW + 10, NOW + 10))
-            newer = provider()
-            report.write_text('{"a": 1}')  # an older version, as a slow reader would have seen it
+            provider()
+            report.write_text('{"a": 1}')  # restored from a backup, with an older mtime
             os.utime(report, (NOW, NOW))
-            self.assertEqual(provider(), {})
-            report.write_text('{"b": 2}')
-            os.utime(report, (NOW + 10, NOW + 10))
-            self.assertIs(provider(), newer, "the newer version stayed cached")
-        self.assertEqual(len(logs.output), 1, logs.output)
+            first = provider()
+            self.assertIs(provider(), first, "the restored version is cached")
+        self.assertEqual(len(logs.output), 2, logs.output)
 
     def test_a_malformed_report_is_warned_about_once_per_version(self) -> None:
         report = self.dir / "last-run.json"
@@ -797,10 +818,15 @@ class ExtractionTests(_Tmp):
         ops = self._ops()
         payload = ops.extraction_api()
         (entry,) = payload["archives"]
-        # The ledger's row gives the status; the latest outcome is shown beside it.
+        # The ledger's row gives the status; the deferral after it stays tagged with its reason
+        # even though a later dry run's would_extract is the latest outcome.
         self.assertEqual((entry["state"], entry["size"], entry["outcome"]), ("extracted", 50, "would_extract"))
-        self.assertFalse(entry["newer_outcome"], "a dry run's would_extract is not a deferral or failure")
+        self.assertEqual(
+            (entry["newer_outcome"], entry["newer_status"], entry["newer_message"]),
+            (True, "deferred_incomplete", "settling"),
+        )
         self.assertEqual(payload["counts"], {"extracted": 1, "deferred": 0, "failed": 0})
+        self.assertIn("at 2027-01-15 07:59:10 UTC: settling", ops.render_extraction_html())
 
     def test_the_status_reason_shows_when_a_dry_run_shares_its_timestamp(self) -> None:
         store = self.store()
@@ -1148,6 +1174,16 @@ class LogsPageTests(unittest.TestCase):
         handler = RingBufferHandler(10, secrets=(secret,))
         handler.handle(_record("unraid_cache_cleaner.cli", logging.WARNING, "using " + secret))
         self.assertEqual(handler.snapshot()[0]["message"], "using [redacted]")
+
+    def test_url_user_information_with_an_apostrophe_is_redacted(self) -> None:
+        handler = RingBufferHandler(10)
+        handler.handle(_record("unraid_cache_cleaner.service", logging.ERROR,
+                               "cannot reach https://reader:it's-private@proxy.example/"))
+        with _serve(OperationsViewer(log_buffer=handler, clock=lambda: NOW)) as base:
+            bodies = (_fetch(base + "/api/logs")[2], _fetch(base + "/logs")[2])
+        for out in bodies:
+            self.assertNotIn(b"private", out)
+            self.assertNotIn(b"reader", out)
 
     def test_credentials_in_a_service_url_are_redacted(self) -> None:
         handler = RingBufferHandler(10, secrets=("app-password",))
