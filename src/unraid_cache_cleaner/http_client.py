@@ -192,7 +192,7 @@ class JsonHttpClient:
         if tunnel is not None:
             refused = status_text(tunnel) if tunnel else "no status"
             return self.error_class(
-                f"Unable to connect to {self.service_name} at {self.base_url}: the proxy refused the tunnel ({refused})"
+                f"Unable to connect to {self.service_name}: the proxy refused the tunnel ({refused})"
             )
         return self.error_class(
             f"Unable to connect to {self.service_name} at {self.base_url}: {exc.reason}"
@@ -246,7 +246,8 @@ class JsonHttpClient:
                 # A malformed response (BadStatusLine and the like) quotes the peer's bytes:
                 # only a locally written diagnosis is kept.
                 mapped = self.error_class(
-                    f"{self.service_name} at {self.base_url} sent a malformed HTTP response ({type(exc).__name__})"
+                    # Named by service only: the configured URL can carry credentials.
+                    f"{self.service_name} sent a malformed HTTP response ({type(exc).__name__})"
                 )
                 cause, retryable = exc, idempotent
 

@@ -3,8 +3,9 @@
 The project's only inbound listener. GETs never regenerate the report or reach Plex;
 the GETs that touch SQLite (action history, cleanup, extraction, and the extraction nav
 check while extraction is off) read through a ``mode=ro``, query-only connection that can
-never create or write the DB. The action lists are capped and the nav check is existence
-queries; the candidate and extraction views read their full result sets. The
+never create or write the DB. The database's recent-action lists are capped and the nav
+check is existence queries; the candidate and extraction views read their full result sets,
+and the cleanup view also returns the last run's own actions from ``last-run.json`` in full. The
 reclaim/rescan POSTs exist only when ``WEB_ENABLE_ACTIONS=true`` and delegate every
 safety decision to :mod:`~unraid_cache_cleaner.web_actions`. Every response carries a
 strict CSP (``default-src 'none'``, per-response script nonces) and is HTML-escaped.
