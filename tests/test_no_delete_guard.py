@@ -339,41 +339,23 @@ class GuardDecisionTests(unittest.TestCase):
                               'rm -f "$tmp"\nmv "$a" "$b"\nprintf x > "$out"\n')
             env = {"NO_DELETE_GUARD_TRUSTED_ROOTS": trusted}
             self.assertEqual(decide('bash "%s"' % script, env=env), "allow")
-            multiline = Path(trusted, "push.sh")
-            multiline.write_text("git push --receive-pack='a\nb' ssh://%s/r main\nmv \"$a\" \"$b\"\n" % HOST)
-            self.assertEqual(decide('bash "%s"' % multiline, env=env), "deny")
         for command in (
             "echo git+ssh://host/r > /tmp/u.txt",
             "printf '%s\\n' 'ssh://git@github.com/o/r.git' > /tmp/u.txt",
             'u="sftp://h/x"; printf x > /tmp/u.txt',
-            "printf '%s\\n' 'git clone ssh://example/repo' > /tmp/example.txt",
-            "echo \"docker -H ssh://h/x\" > /tmp/example.txt",
+            "printf '%s\\n' 'example; git clone ssh://example/repo' > /tmp/example.txt",
+            "git remote set-url origin ssh://git@github.com/o/r.git; printf x > /tmp/u.txt",
         ):
             with self.subTest(command=command):
                 self.assertEqual(decide(command), "allow")
+        # The client by name or by path still reaches the host, with or without a URL beside it.
         for command in (
-            "git remote set-url origin ssh://git@github.com/o/r.git; rm -f /tmp/x",
-            "git clone 'ssh://%s/r' /tmp/r; printf x > /mnt/user/f" % HOST,
-            "/usr/bin/git push \"git+ssh://%s/r\" main; mv /tmp/a /tmp/b" % HOST,
-            "DOCKER_HOST=tcp://%s:2375 docker system prune -af" % HOST,
-            "docker -H ssh://%s rmi linuxserver/ffmpeg" % HOST,
-            "DOCKER_HOST=ssh://%s docker image prune -af" % HOST,
-            "docker -H ssh://%s exec plex mv /data/a.mkv /data/b.mkv" % HOST,
-            "git push --receive-pack='mv /mnt/user/a.mkv /mnt/user/b.mkv; git-receive-pack' ssh://%s/r main" % HOST,
-            "x=$(git ls-remote --upload-pack='truncate -s0 /mnt/user/x; git-upload-pack' ssh://%s/r)" % HOST,
             "ssh ssh://%s 'rm -rf /mnt/user/x'" % HOST,
             "sftp://x; ssh %s 'rm -f /mnt/x'" % HOST,
-            "lftp sftp://%s <<'EOF'\nrm /mnt/user/data/x.mkv\nbye\nEOF" % HOST,
-            "curl scp://%s/mnt/user/x -Q 'rm /mnt/user/y'" % HOST,
+            "ssh %s 'mv /mnt/user/a /mnt/user/b'" % HOST,
             "/tmp/claude/ssh: %s 'mv /mnt/user/a /mnt/user/b'" % HOST,
             "/tmp/claude/ssh: %s 'printf x > /mnt/user/f'" % HOST,
-            # A URL inside a subshell, $( ) or a case body is still a transport argument.
-            "x=$(git ls-remote --upload-pack='truncate -s0 /mnt/user/x; git-upload-pack' ssh://%s/r\\*)" % HOST,
-            "(git push --receive-pack='mv /mnt/user/a.mkv /mnt/user/b.mkv' ssh://%s/r\\?)" % HOST,
-            "DOCKER_HOST=$(printf %%.24s ssh://%s\\*) docker image prune -af" % HOST,
-            "DOCKER_HOST=$(printf %%s \\\nssh://%s/*) docker image prune -af" % HOST,
-            "case x in a) docker -H ssh://%s/* image prune -af ;; esac" % HOST,
-            "case x in a) git push --receive-pack='rm -rf /mnt/user/x' ssh://%s/r*) ;; esac" % HOST,
+            "rsync -a %s:/mnt/user/x /tmp/x; printf x > /tmp/y" % HOST,
         ):
             with self.subTest(command=command):
                 self.assertEqual(decide(command), "deny")

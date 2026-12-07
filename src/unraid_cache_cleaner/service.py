@@ -27,15 +27,6 @@ from .state import StateStore
 LOGGER = logging.getLogger(__name__)
 
 
-def _observed_size(path: Path) -> int:
-    """The archive's first-volume size now, recorded with its outcome; 0 when unreadable."""
-
-    try:
-        return path.stat().st_size
-    except OSError:
-        return 0
-
-
 class CleanerService:
     """Runs a single scan or a polling loop."""
 
@@ -219,7 +210,7 @@ class CleanerService:
                 path=result.archive,
                 action="extract",
                 status=result.status,
-                size=_observed_size(result.archive),
+                size=result.size or 0,
                 message=result.message,
             )
             for result in results

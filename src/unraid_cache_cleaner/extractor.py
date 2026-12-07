@@ -14,6 +14,7 @@ constructor so tests pass a fake and ``unrar``/``p7zip`` can be adapted later.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import os
@@ -124,6 +125,8 @@ class ExtractionResult:
     # produced-set walk: dry-run, deferred, skipped, a failed extraction, or a
     # bookkeeping failure inside the walk.
     outputs: Tuple[Path, ...] = ()
+    # The first volume's size when this archive was processed; None when unreadable.
+    size: Optional[int] = None
 
 
 def _derive_list_tool(tool: str) -> Optional[str]:
@@ -406,32 +409,34 @@ class Extractor:
         results: List[ExtractionResult] = []
         for archive, newest_mtime in self.find_first_volumes(roots):
             try:
-                if incomplete and is_within_any(archive, incomplete):
-                    results.append(
-                        ExtractionResult(
-                            archive,
-                            DEFERRED_INCOMPLETE,
-                            "source torrent still downloading; deferred",
-                        )
-                    )
-                    continue
-                if (now - newest_mtime) < self.config.extract_min_age_seconds:
-                    message = (
-                        FUTURE_MTIME_MESSAGE
-                        if newest_mtime > now
-                        else "younger than EXTRACT_MIN_AGE_SECONDS; deferred"
-                    )
-                    results.append(ExtractionResult(archive, DEFERRED_INCOMPLETE, message))
-                    continue
-                results.append(
-                    self._extract_one(
-                        archive, dry_run=dry_run, now=now, newest_mtime=newest_mtime
-                    )
+                size: Optional[int] = archive.stat().st_size
+            except OSError:
+                size = None
+            results.append(
+                dataclasses.replace(
+                    self._process_one(archive, newest_mtime, now=now, dry_run=dry_run, incomplete=incomplete),
+                    size=size,
                 )
-            except Exception as exc:  # noqa: BLE001 - one bad archive must not abort the run
-                LOGGER.warning("Unexpected error processing %s: %s", archive, exc)
-                results.append(ExtractionResult(archive, FAILED, str(exc)))
+            )
         return results
+
+    def _process_one(
+        self, archive: Path, newest_mtime: float, *, now: float, dry_run: bool, incomplete: Tuple[Path, ...]
+    ) -> ExtractionResult:
+        try:
+            if incomplete and is_within_any(archive, incomplete):
+                return ExtractionResult(archive, DEFERRED_INCOMPLETE, "source torrent still downloading; deferred")
+            if (now - newest_mtime) < self.config.extract_min_age_seconds:
+                message = (
+                    FUTURE_MTIME_MESSAGE
+                    if newest_mtime > now
+                    else "younger than EXTRACT_MIN_AGE_SECONDS; deferred"
+                )
+                return ExtractionResult(archive, DEFERRED_INCOMPLETE, message)
+            return self._extract_one(archive, dry_run=dry_run, now=now, newest_mtime=newest_mtime)
+        except Exception as exc:  # noqa: BLE001 - one bad archive must not abort the run
+            LOGGER.warning("Unexpected error processing %s: %s", archive, exc)
+            return ExtractionResult(archive, FAILED, str(exc))
 
     def _extract_one(
         self, archive: Path, *, dry_run: bool, now: float, newest_mtime: float

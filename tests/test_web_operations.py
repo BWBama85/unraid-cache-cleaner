@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import stat
 import sys
 import tempfile
 import threading
@@ -288,6 +289,34 @@ class AtomicReportWriterTests(_Tmp):
         self.assertTrue(link.is_symlink())
         self.assertEqual(json.loads(real.read_text()), {"n": 1})
 
+    def test_a_private_report_is_never_written_into_a_wider_temp_file(self) -> None:
+        target = self.dir / "last-run.json"
+        target.write_text("{}")
+        os.chmod(target, 0o600)
+        old = os.umask(0o022)
+        try:
+            with mock.patch.object(fileio.os, "open", wraps=os.open) as spy:
+                fileio.atomic_write_text(target, '{"n": 1}', first_mode=None, follow_symlinks=True)
+        finally:
+            os.umask(old)
+        self.assertEqual(spy.call_args.args[2], 0o600)
+        self.assertEqual(os.stat(target).st_mode & 0o777, 0o600)
+
+    def test_a_special_destination_is_written_in_place_not_replaced(self) -> None:
+        fifo = self.dir / "report.fifo"
+        os.mkfifo(fifo)
+        link = self.dir / "last-run.json"
+        os.symlink(fifo, link)
+        received = []
+        reader = threading.Thread(target=lambda: received.append(fifo.read_text()))
+        reader.start()
+        fileio.atomic_write_text(link, '{"n": 1}', first_mode=None, follow_symlinks=True)
+        reader.join(5)
+        self.assertEqual(received, ['{"n": 1}'])
+        self.assertTrue(link.is_symlink())
+        self.assertTrue(stat.S_ISFIFO(os.stat(fifo).st_mode))
+        self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ["last-run.json", "report.fifo"])
+
     def test_cleaner_service_writes_through_the_atomic_writer(self) -> None:
         from unraid_cache_cleaner.models import RunReport
         from unraid_cache_cleaner.service import CleanerService
@@ -439,18 +468,38 @@ class ExtractionTests(_Tmp):
         self.assertEqual((reused["state"], reused["future_mtime"], reused["size"]), ("failed", False, 77))
         self.assertIsNone(archives["/data/new.rar"]["size"], "a row without a recorded size stays unknown")
 
-    def test_the_service_records_the_archive_size_with_its_outcome(self) -> None:
+    def test_each_outcome_carries_the_size_observed_when_its_archive_was_processed(self) -> None:
         from unraid_cache_cleaner.extractor import ExtractionResult
         from unraid_cache_cleaner.service import CleanerService
 
-        archive = self.dir / "a.rar"
-        archive.write_bytes(b"x" * 123)
-        extractor = mock.Mock()
-        extractor.extract_all.return_value = [ExtractionResult(archive, "failed", "crc"), ExtractionResult(self.dir / "gone.rar", "failed", "")]
-        config = mock.Mock(extract_enabled=True, dry_run=True)
-        service = CleanerService(config, client=mock.Mock(), state_store=mock.Mock(), extractor=extractor)
+        first, second = self.dir / "a.rar", self.dir / "b.rar"
+        first.write_bytes(b"x" * 123)
+        second.write_bytes(b"y" * 7)
+        with tx._Fixture() as fx:
+            extractor = Extractor(fx.config(), tool=tx.FakeTool(), clock=lambda: NOW)
+
+        def process(archive, *_args, **_kwargs):
+            if archive == second:
+                first.write_bytes(b"z")  # the first archive changes while the second is processed
+            return ExtractionResult(archive, "failed", "crc")
+
+        with mock.patch.object(extractor, "find_first_volumes", return_value=[(first, NOW - 999), (second, NOW - 999)]), \
+                mock.patch.object(extractor, "_process_one", side_effect=process):
+            results = extractor.extract_all((self.dir,), dry_run=True)
+        self.assertEqual([r.size for r in results], [123, 7])
+        service = CleanerService(
+            mock.Mock(extract_enabled=True, dry_run=True), client=mock.Mock(), state_store=mock.Mock(),
+            extractor=mock.Mock(extract_all=mock.Mock(return_value=results + [ExtractionResult(self.dir / "c.rar", "failed")])),
+        )
         actions, _ = service._run_extraction([], (self.dir,))
-        self.assertEqual([a.size for a in actions], [123, 0])
+        self.assertEqual([a.size for a in actions], [123, 7, 0])
+
+    def test_a_dry_run_outcome_without_a_ledger_row_shows_its_size(self) -> None:
+        self.store().record_actions([ActionRecord(Path("/data/d.rar"), "extract", "would_extract", 55, "dry-run")], NOW - 1)
+        ops = self._ops()
+        (entry,) = ops.extraction_api()["archives"]
+        self.assertEqual(entry["size"], 55)
+        self.assertIn("55 B", ops.render_extraction_html())
 
     def test_outcomes_and_outputs_are_complete_over_long_histories(self) -> None:
         store = self.store()

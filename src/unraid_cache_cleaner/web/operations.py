@@ -220,9 +220,9 @@ class OperationsViewer:
             )
         for entry in merged.values():
             entry["outcome_current"] = self._outcome_is_current(entry)
-            if entry["outcome_current"]:
-                # The current outcome describes the archive now: its flag and size, not the
-                # older ledger row's.
+            if entry["outcome_current"] or entry["ledger_status"] is None:
+                # The outcome describes the archive now (it is newer than the ledger row, or
+                # there is none, as in a dry run): its flag and size, not an older row's.
                 entry["future_mtime"] = entry["outcome_message"] == FUTURE_MTIME_MESSAGE
                 entry["size"] = entry["outcome_size"]
             entry["state"] = self._archive_state(entry)
