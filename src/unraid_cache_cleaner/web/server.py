@@ -346,8 +346,11 @@ class _Handler(BaseHTTPRequestHandler):
             route = _GET_ROUTE_INDEX.get(path)
             if route is None:
                 return HTTPStatus.NOT_FOUND, _HTML, self._viewer.render_not_found(nav=self._nav()).encode("utf-8")
-            if route.gate in (_GATE_HISTORY, _GATE_LOGS) and not self._history_view_authorized():
+            if route.gate == _GATE_HISTORY and not self._history_view_authorized():
                 return self._history_auth_denied(path)
+            if route.gate == _GATE_LOGS and not self._history_view_authorized():
+                # The generic unlock page, which returns to /logs once unlocked.
+                return self._report_auth_denied(path)
             if route.gate in (_GATE_REPORT, _GATE_LOGS) and not self._report_view_authorized():
                 return self._report_auth_denied(path)
             self._csp_form_self = route.form_self

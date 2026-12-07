@@ -146,15 +146,26 @@ class CleanupTests(_Tmp):
 
     def test_a_negative_minimum_age_is_not_called_never_eligible(self) -> None:
         store = self.store()
-        store.sync_candidates({Path("/data/f"): FileRecord(Path("/data/f"), 1, NOW + 30)}, NOW - GRACE)
+        store.sync_candidates(
+            {
+                Path("/data/f"): FileRecord(Path("/data/f"), 1, NOW + 30),
+                Path("/data/g"): FileRecord(Path("/data/g"), 1, NOW + 90),
+            },
+            NOW - GRACE,
+        )
         ops = OperationsViewer(
             cleanup_state=CleanupStateReader(self.db), orphan_grace_seconds=GRACE, min_file_age_seconds=-60,
             clock=lambda: NOW,
         )
-        (row,) = ops.cleanup_api()["candidates"]
-        self.assertEqual((row["eligible"], row["future_mtime"], row["future_mtime_blocks"]), (True, True, False))
+        rows = {r["path"]: r for r in ops.cleanup_api()["candidates"]}
+        # 30 s ahead is eligible now; 90 s ahead becomes eligible in 30 s, mtime still ahead.
+        self.assertEqual((rows["/data/f"]["eligible"], rows["/data/f"]["future_mtime_blocks"]), (True, False))
+        self.assertEqual((rows["/data/g"]["eligible"], rows["/data/g"]["future_mtime_blocks"]), (False, False))
+        self.assertEqual(rows["/data/g"]["eligible_at"], NOW + 30)
         eligible = store.get_eligible_candidates(NOW, orphan_grace_seconds=GRACE, min_file_age_seconds=-60)
         self.assertEqual([c.path for c in eligible], [Path("/data/f")])
+        later = store.get_eligible_candidates(NOW + 30, orphan_grace_seconds=GRACE, min_file_age_seconds=-60)
+        self.assertIn(Path("/data/g"), [c.path for c in later])
         html = ops.render_cleanup_html()
         self.assertNotIn("never eligible", html)
         self.assertIn("future mtime", html)
@@ -500,12 +511,13 @@ class ExtractionTests(_Tmp):
         claim = store.claim_extraction(Path("/data/re.rar"), NOW - 100, size=50, mtime=NOW - 200)
         store.complete_extraction(Path("/data/re.rar"), [], NOW - 90, token=claim.token)
         store.record_actions([ActionRecord(Path("/data/re.rar"), "extract", "would_extract", 77, "dry-run")], NOW - 1)
-        payload = self._ops().extraction_api()
-        (entry,) = payload["archives"]
-        # A different size is a different archive: its preview status, not the old extraction's.
-        self.assertEqual((entry["state"], entry["size"], entry["future_mtime"]), ("would extract", 77, False))
-        self.assertEqual(entry["extracted_at"], NOW - 90)
-        self.assertEqual(payload["counts"]["extracted"], 0)
+        ops = self._ops()
+        (entry,) = ops.extraction_api()["archives"]
+        # A dry run does not consult the ledger, so it establishes no identity: the ledger's
+        # fields stay the ledger's, and the outcome column carries what the dry run observed.
+        self.assertEqual((entry["state"], entry["size"], entry["outcome_size"]), ("extracted", 50, 77))
+        self.assertIn("would extract at 2027-01-15 07:59:59", ops.render_extraction_html())
+        self.assertIn("77 B observed", ops.render_extraction_html())
 
     def test_a_newer_same_size_outcome_keeps_the_extracted_state(self) -> None:
         store = self.store()
@@ -694,6 +706,21 @@ class LogsPageTests(unittest.TestCase):
         self.assertIn("Run complete", html)
 
     def test_configured_secrets_are_redacted_from_retained_lines(self) -> None:
+        import http.client
+
+        token = "s" + chr(0xE9) + "cret" + "-9\n"  # built at runtime: the traceback quotes source lines
+        conn = http.client.HTTPConnection("127.0.0.1")
+        try:
+            conn.putrequest("GET", "/")
+            conn.putheader("X-Plex-Token", token)
+        except ValueError:
+            latin = sys.exc_info()
+        conn.close()
+        lat = RingBufferHandler(10, secrets=(token,))
+        record = _record("unraid_cache_cleaner.web_rescan", logging.ERROR, "rescan failed")
+        record.exc_info = latin
+        lat.handle(record)
+        self.assertNotIn("cret-9", lat.snapshot()[0]["message"])
         handler = RingBufferHandler(10, secrets=("tok-123\n", ""))
         try:
             raise ValueError("Invalid header value b'X-Plex-Token: tok-123\\n'")
@@ -718,6 +745,7 @@ class LogsPageTests(unittest.TestCase):
         self.assertEqual(json.loads(api[2]), {"message": "this view requires authentication"})
         self.assertEqual(page[0], 403)
         self.assertNotIn(b"/m/x.mkv", page[2])
+        self.assertIn('name="next" value="/logs"', page[2].decode("utf-8"), "unlocking returns to Logs")
         self.assertEqual(ok[0], 200)
         self.assertIn(b"/m/x.mkv", ok[2])
 

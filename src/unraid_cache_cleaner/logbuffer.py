@@ -14,14 +14,22 @@ REDACTED = "[redacted]"
 
 
 def _secret_forms(secrets: Iterable[str]) -> List[str]:
-    """Each configured secret as written, trimmed, and as ``repr`` escapes it (a value
-    with a stray newline shows up escaped in an exception message), longest first."""
+    """Each configured secret as written and trimmed, and as an exception message can quote
+    it: the ``repr`` of the text, and of its UTF-8 and Latin-1 bytes (``http.client``
+    rejects a header value with a stray newline by quoting its Latin-1 bytes). Longest
+    first, so a longer form is replaced before a shorter one inside it."""
 
     forms = set()
     for secret in secrets:
         for value in (secret, secret.strip()):
-            if value:
-                forms.update((value, repr(value)[1:-1]))
+            if not value:
+                continue
+            forms.update((value, repr(value)[1:-1]))
+            for encoding in ("utf-8", "latin-1"):
+                try:
+                    forms.add(repr(value.encode(encoding))[2:-1])
+                except UnicodeEncodeError:
+                    pass
     return sorted(forms, key=len, reverse=True)
 
 

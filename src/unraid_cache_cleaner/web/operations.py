@@ -155,9 +155,9 @@ class OperationsViewer:
             "eligible": grace_left == 0 and age_left == 0,
             "eligible_at": max(first_seen + self._grace, mtime + self._min_age),
             "future_mtime": mtime > now,
-            # A future mtime blocks the age check until it passes, unless a negative
-            # MIN_FILE_AGE_SECONDS lets the deletion query accept it anyway.
-            "future_mtime_blocks": mtime > now and age_left > 0,
+            # With MIN_FILE_AGE_SECONDS >= 0 a future mtime blocks the age check until it
+            # passes; a negative minimum can accept it earlier, so no such claim is made.
+            "future_mtime_blocks": mtime > now and self._min_age >= 0,
         }
 
     def render_cleanup_html(self, *, nav: Optional[NavItems] = None) -> str:
@@ -223,9 +223,11 @@ class OperationsViewer:
             )
         for entry in merged.values():
             entry["outcome_current"] = self._outcome_is_current(entry)
-            if entry.get("outcome") is not None and self._outcome_is_newer(entry):
-                # The newest observation describes the archive now, whatever its status (a
-                # dry run claims nothing): its flag and size, not an older ledger row's.
+            if entry["outcome_current"] or entry["ledger_status"] is None:
+                # When the outcome gives the status it also gives the flag and size.
+                # Otherwise each field keeps its own source: the ledger's for the archive it
+                # claimed or extracted, and the outcome's (with the size it observed) in the
+                # latest-outcome column.
                 entry["future_mtime"] = entry["outcome_message"] == FUTURE_MTIME_MESSAGE
                 entry["size"] = entry["outcome_size"]
             entry["state"] = self._archive_state(entry)
@@ -247,22 +249,17 @@ class OperationsViewer:
 
     @classmethod
     def _outcome_is_current(cls, entry: dict) -> bool:
-        """Whether the latest outcome, not the ledger row, gives the archive's status now: it
-        was recorded after the ledger row and is a deferral or failure, or it observed a
-        different first-volume size than the ledger's, so it is a different archive at the
-        same path (size is part of the extractor's own identity check)."""
+        """A deferral or failure recorded after the ledger row describes the archive's
+        status now (a new download reusing an extracted path); otherwise the ledger does.
+        A dry run's ``would_extract`` never does: a dry run does not consult the ledger, so
+        it reports an already-extracted archive the same way."""
 
-        if entry.get("outcome") is None or not cls._outcome_is_newer(entry):
-            return False
-        if entry["outcome"] in _OUTCOME_STATE:
-            return True
-        ledger_size, observed = entry.get("size"), entry.get("outcome_size")
-        return entry["ledger_status"] is not None and None not in (ledger_size, observed) and ledger_size != observed
+        return entry.get("outcome") in _OUTCOME_STATE and cls._outcome_is_newer(entry)
 
     @staticmethod
     def _archive_state(entry: dict) -> str:
         if entry["outcome_current"]:
-            return _OUTCOME_STATE.get(entry["outcome"]) or str(entry["outcome"]).replace("_", " ")
+            return _OUTCOME_STATE[entry["outcome"]]
         if entry["ledger_status"] == EXTRACTED:
             return EXTRACTED
         if entry["ledger_status"] == "claimed":

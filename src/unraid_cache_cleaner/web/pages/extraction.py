@@ -31,6 +31,8 @@ def _archive_row(row: dict) -> str:
     if outcome:
         # The latest recorded outcome, labelled with its time: it may predate the ledger row.
         detail = f'{_esc(str(outcome).replace("_", " "))} at {_esc(_stamp(row.get("outcome_at")))}'
+        if row.get("outcome_size"):
+            detail += f' ({_esc(_fmt_bytes(row.get("outcome_size")))} observed)'
         if row.get("outcome_message"):
             detail += f': {_esc(row.get("outcome_message"))}'
     return (
@@ -95,9 +97,11 @@ def render_extraction_html(payload: Optional[dict], *, nav: Optional[NavItems] =
             body.append(
                 '<p class="sub">Newest first. The status is the ledger&#x27;s for claimed and extracted '
                 "archives unless the service recorded a deferral or failure after it (deferrals and "
-                "failures leave no ledger row). The last column is the latest outcome the service "
-                "recorded, with its time. The one-shot <code>extract</code> command records no "
-                "outcome.</p>"
+                "failures leave no ledger row). The claimed, extracted and size columns describe the "
+                "archive the ledger recorded; the last column is the latest outcome the service "
+                "recorded, with its time and the size it observed. A dry run reports every archive "
+                "it would extract, extracted ones included. The one-shot <code>extract</code> command "
+                "records no outcome.</p>"
                 "<table><thead><tr><th>Archive</th><th>Status</th><th>Claimed (UTC)</th>"
                 "<th>Extracted (UTC)</th><th>Size</th><th>Latest recorded outcome</th></tr></thead>"
                 f"<tbody>{''.join(_archive_row(row) for row in archives)}</tbody></table>"
