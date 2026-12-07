@@ -351,6 +351,8 @@ class GuardDecisionTests(unittest.TestCase):
         # The client by name or by path still reaches the host, with or without a URL beside it.
         for command in (
             "ssh ssh://%s 'rm -rf /mnt/user/x'" % HOST,
+            # A client name split by a line continuation is one word to Bash.
+            "echo ssh://git.example/r\ns\\\nsh %s 'mv /mnt/user/a /mnt/user/b'" % HOST,
             # A client after an unquoted separator, or in a substitution inside double quotes,
             # is a command, not part of the URL before it.
             "echo ssh://git.example/r&ssh %s 'rm -rf /mnt/user/x'" % HOST,

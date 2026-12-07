@@ -712,8 +712,10 @@ def variants_of(text: str) -> list[str]:
 
 
 def reaches_remote(text: str) -> bool:
-    """A client by name or path, or rsync to a host, in any quoting variant of the text."""
-    return any(CLIENT.search(v) or RSYNC.search(v) for v in variants_of(re.sub(r"\\\r?\n", " ", text)))
+    """A client by name or path, or rsync to a host, in any quoting variant of the text, with
+    each backslash-newline read as a space and, as Bash does outside quotes, as nothing."""
+    joined = [re.sub(r"\\\r?\n", sep, text) for sep in (" ", "")]
+    return any(CLIENT.search(v) or RSYNC.search(v) for j in joined for v in variants_of(j))
 
 
 def remote_problems(text: str) -> list[str]:

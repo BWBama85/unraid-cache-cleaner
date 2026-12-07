@@ -129,7 +129,9 @@ class OperationsViewer:
         state = state if isinstance(state, dict) else None
         candidates = [self._candidate(row, now) for row in (state or {}).get("candidates", [])]
         return {
-            "available": isinstance(report, dict),
+            # #116: false when either source is missing; each half is still returned on its own.
+            "available": isinstance(report, dict) and state is not None,
+            "report_available": isinstance(report, dict),
             "report": report if isinstance(report, dict) else None,
             "state_available": state is not None,
             "now": now,

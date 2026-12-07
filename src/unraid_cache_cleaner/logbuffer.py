@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import collections
 import logging
+import re
 from typing import Deque, Iterable, List, Optional
 
 #: Upper bound on ``WEB_LOG_BUFFER_LINES``, so a typo cannot pin unbounded memory.
@@ -11,6 +12,10 @@ MAX_BUFFER_LINES = 50_000
 
 #: What a configured secret is replaced with in a retained line.
 REDACTED = "[redacted]"
+
+#: The user information of a URL (``scheme://user:password@host``): a service URL can carry
+#: its own credentials, and a connection error quotes the URL.
+_URL_USERINFO = re.compile(r"(?<=://)[^/\s@'\"]+@")
 
 
 def _secret_forms(secrets: Iterable[str]) -> List[str]:
@@ -59,6 +64,7 @@ class RingBufferHandler(logging.Handler):
                 message += "\n" + self._formatter.formatException(record.exc_info)
             for secret in self._secrets:
                 message = message.replace(secret, REDACTED)
+            message = _URL_USERINFO.sub(REDACTED + "@", message)
             self._records.append(
                 {
                     "ts": record.created,

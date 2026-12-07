@@ -245,14 +245,33 @@ class CleanupTests(_Tmp):
     def test_report_without_db_and_db_without_report_are_independent(self) -> None:
         (self.dir / "last-run.json").write_text(json.dumps(self.REPORT))
         only_report = self._ops().cleanup_api()
-        self.assertTrue(only_report["available"])
-        self.assertFalse(only_report["state_available"])
+        self.assertEqual(
+            (only_report["available"], only_report["report_available"], only_report["state_available"]),
+            (False, True, False),
+        )
         (self.dir / "last-run.json").write_text("{torn")
         self.store().sync_candidates({Path("/data/x"): FileRecord(Path("/data/x"), 1, NOW)}, NOW)
         only_db = self._ops().cleanup_api()
-        self.assertFalse(only_db["available"])
-        self.assertTrue(only_db["state_available"])
+        self.assertEqual(
+            (only_db["available"], only_db["report_available"], only_db["state_available"]), (False, False, True)
+        )
         self.assertEqual(len(only_db["candidates"]), 1)
+
+    def test_a_malformed_report_does_not_hide_the_database_half(self) -> None:
+        (self.dir / "last-run.json").write_text(json.dumps({"actions": 1, "watch_roots": 5}))
+        self.store().sync_candidates({Path("/data/x"): FileRecord(Path("/data/x"), 1, NOW)}, NOW)
+        html = self._ops().render_cleanup_html()
+        self.assertIn("could not be read", html)
+        self.assertIn("/data/x", html)
+        self.assertNotIn("state database is not available", html)
+
+    def test_grace_remaining_counts_down_to_the_grace_boundary(self) -> None:
+        self.store().sync_candidates({Path("/data/new"): FileRecord(Path("/data/new"), 1, NOW - 10 * MIN_AGE)}, NOW - 100)
+        with _serve(self._ops(NOW)) as base:
+            (row,) = json.loads(_fetch(base + "/api/cleanup")[2])["candidates"]
+        self.assertEqual((row["grace_remaining_seconds"], row["eligible"]), (GRACE - 100, False))
+        (at_boundary,) = self._ops(NOW - 100 + GRACE).cleanup_api()["candidates"]
+        self.assertEqual((at_boundary["grace_remaining_seconds"], at_boundary["eligible"]), (0, True))
 
     def test_report_actions_and_start_render_without_a_database(self) -> None:
         report = dict(
@@ -862,6 +881,22 @@ class LogsPageTests(unittest.TestCase):
         self.assertIn('name="next" value="/logs"', page[2].decode("utf-8"), "unlocking returns to Logs")
         self.assertEqual(ok[0], 200)
         self.assertIn(b"/m/x.mkv", ok[2])
+
+    def test_credentials_in_a_service_url_are_redacted(self) -> None:
+        handler = RingBufferHandler(10, secrets=("app-password",))
+        try:
+            raise OSError("cannot reach http://proxyuser:proxy-pass@qbittorrent:8080/api/v2")
+        except OSError:
+            record = _record("unraid_cache_cleaner.service", logging.ERROR, "scan failed")
+            record.exc_info = sys.exc_info()
+            handler.handle(record)
+        with _serve(OperationsViewer(log_buffer=handler, clock=lambda: NOW)) as base:
+            api = _fetch(base + "/api/logs")[2]
+            page = _fetch(base + "/logs")[2]
+        for body in (api, page):
+            self.assertNotIn(b"proxy-pass", body)
+            self.assertNotIn(b"proxyuser", body)
+            self.assertIn(b"[redacted]@qbittorrent", body)
 
     def test_disabled_buffer(self) -> None:
         with _serve(OperationsViewer()) as base:
