@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import stat as stat_module
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Callable, List, Optional, Tuple
@@ -44,6 +45,9 @@ def file_report_provider(
     """
 
     cache: dict = {}  # {"entry": ((mtime, size), Optional[dict])}
+    # One reader populates the cache for a file version; concurrent requests wait and reuse
+    # it, so a bad version is parsed, and warned about, once.
+    populate = threading.Lock()
 
     def provide() -> Optional[dict]:
         opened = _open_regular(path)
@@ -59,14 +63,19 @@ def file_report_provider(
             entry = cache.get("entry")
             if entry is not None and entry[0] == key:
                 return entry[1]
-            value = _parse_report(fd, path, label)
-            if value is None and malformed is not None:
-                # The file is there but is not a JSON object: ``malformed`` lets a caller tell
-                # that apart from a missing file (the Plex viewer keeps ``None`` for both). A
-                # copy per file version, so a caller can tell one bad version from the next.
-                value = dict(malformed)
-            cache["entry"] = (key, value)
-            return value
+            with populate:
+                entry = cache.get("entry")
+                if entry is not None and entry[0] == key:
+                    return entry[1]
+                value = _parse_report(fd, path, label)
+                if value is None and malformed is not None:
+                    # The file is there but is not a JSON object: ``malformed`` lets a caller
+                    # tell that apart from a missing file (the Plex viewer keeps ``None`` for
+                    # both). A copy per file version, so a caller can tell one bad version from
+                    # the next.
+                    value = dict(malformed)
+                cache["entry"] = (key, value)
+                return value
         finally:
             os.close(fd)
 

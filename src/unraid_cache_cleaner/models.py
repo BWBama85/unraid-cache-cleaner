@@ -72,6 +72,8 @@ class ActionRecord:
     # None when nothing was measured. Kept apart from ``size``, which older rows set to 0
     # whether or not anything was measured.
     observed_size: Optional[int] = None
+    # Whether a dry run recorded the outcome; None in rows recorded before this was kept.
+    dry_run: Optional[bool] = None
 
 
 @dataclass(frozen=True)

@@ -491,7 +491,7 @@ Core routes are:
 | `/actions/unlock` | POST | Mint a browser unlock session for gated read views |
 | `/actions/rescan`, `/api/rescan` | GET, HEAD, POST | Regeneration status or authorized trigger |
 
-Mutation routes are unavailable unless the action layer is enabled: with actions off, `POST /api/reclaim` and the other mutation routes return `405`. `POST /api/rescan` returns `202` (started), `409` (already running), `403` (rejected token), or `503` when actions are enabled but the web process has no Plex credentials; `POST /api/reclaim` refuses a missing or wrong token. Regeneration routes additionally require Plex credentials. A missing or not-yet-generated report, invalid JSON, or JSON that is not an object renders an empty state rather than causing a server error; a report file that is not valid UTF-8 can still produce a `500`.
+Mutation routes are unavailable unless the action layer is enabled: with actions off, `POST /api/reclaim` and the other mutation routes return `405`. `POST /api/rescan` returns `202` (started), `409` (already running), `403` (rejected token), or `503` when actions are enabled but the web process has no Plex credentials; `POST /api/reclaim` refuses a missing or wrong token. Regeneration routes additionally require Plex credentials. A missing or not-yet-generated report, a file that is not valid UTF-8, invalid JSON, JSON that is not an object, or a path that is not a regular file renders an empty state rather than causing a server error.
 
 `/healthz` proves only that the optional HTTP listener is answering. It does not prove qBittorrent connectivity, successful cleanup cycles, or report freshness, and the image does not define a Docker `HEALTHCHECK`.
 

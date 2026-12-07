@@ -369,6 +369,23 @@ class CleanupTests(_Tmp):
         )
         self.assertIn("ORPHAN_GRACE_SECONDS</code> = 88200 s", ops.render_cleanup_html())
 
+    def test_concurrent_cold_reads_of_a_malformed_report_warn_once(self) -> None:
+        (self.dir / "last-run.json").write_text('{"still": "wrong"}')
+        ops = self._ops()
+        start = threading.Barrier(8)
+
+        def read() -> None:
+            start.wait(5)
+            ops.cleanup_api()
+
+        with self.assertLogs("unraid_cache_cleaner.web", level="WARNING") as logs:
+            threads = [threading.Thread(target=read) for _ in range(8)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(10)
+        self.assertEqual(len(logs.output), 1, logs.output)
+
     def test_a_malformed_report_is_warned_about_once_per_version(self) -> None:
         report = self.dir / "last-run.json"
         report.write_text("{torn")
@@ -776,6 +793,20 @@ class ExtractionTests(_Tmp):
         (entry,) = ops.extraction_api()["archives"]
         self.assertEqual((entry["state"], entry["status_message"], entry["outcome"]), ("failed", "crc error", "would_extract"))
         self.assertIn(": crc error</span>", ops.render_extraction_html())
+
+    def test_a_dry_run_integrity_failure_does_not_unseat_an_extraction(self) -> None:
+        store = self.store()
+        claim = store.claim_extraction(Path("/data/re.rar"), NOW - 100, size=50, mtime=NOW - 200)
+        store.complete_extraction(Path("/data/re.rar"), [], NOW - 90, token=claim.token)
+        store.record_actions(
+            [ActionRecord(Path("/data/re.rar"), "extract", "deferred_incomplete", 0, "integrity test error: tool",
+                          observed_size=50, dry_run=True)],
+            NOW - 1,
+        )
+        payload = self._ops().extraction_api()
+        (entry,) = payload["archives"]
+        self.assertEqual((entry["state"], entry["outcome"]), ("extracted", "deferred_incomplete"))
+        self.assertEqual(payload["counts"]["extracted"], 1)
 
     def test_a_newer_same_size_outcome_keeps_the_extracted_state(self) -> None:
         store = self.store()

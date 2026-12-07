@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import math
+import threading
 import time
 from typing import Callable, Dict, List, Optional
 from urllib.parse import parse_qs
@@ -143,6 +144,7 @@ class OperationsViewer:
         self._protect = int(extract_protect_seconds)
         self._clock = clock
         self._warned_report: object = None
+        self._warn_lock = threading.Lock()
 
     # -- nav predicates (must never raise) ------------------------------------ #
 
@@ -193,11 +195,14 @@ class OperationsViewer:
         now = self._clock()
         raw = self._call(self._report, "cleanup run report")
         report = _validated_report(raw)
-        if raw is not None and report is None and raw is not self._warned_report:
+        if raw is not None and report is None:
             # Once per report version (the provider returns the same object until the file
             # changes), so polling cannot fill the log buffer with copies of this line.
-            self._warned_report = raw
-            LOGGER.warning("cleanup run report does not have the shape the service writes; showing it as unreadable")
+            with self._warn_lock:
+                first = raw is not self._warned_report
+                self._warned_report = raw
+            if first:
+                LOGGER.warning("cleanup run report does not have the shape the service writes; showing it as unreadable")
         state = self._call(self._cleanup_state, "cleanup state")
         state = state if isinstance(state, dict) else None
         candidates = [self._candidate(row, now) for row in (state or {}).get("candidates", [])]

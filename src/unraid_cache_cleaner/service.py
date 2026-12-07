@@ -212,6 +212,7 @@ class CleanerService:
                 status=result.status,
                 size=result.size or 0,
                 observed_size=result.size,
+                dry_run=self.config.dry_run,
                 message=result.message,
             )
             for result in results
