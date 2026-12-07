@@ -412,7 +412,11 @@ class CleanupTests(_Tmp):
         cleanup = ops.render_cleanup_html()
         self.assertIn("orphan for 6h 0m", cleanup)
         self.assertIn("standalone <code>web</code> viewer must be given the cleaner", cleanup)
-        self.assertIn("(7200 s, this web process", ops.render_extraction_html())
+        self.assertIn("<code>EXTRACT_PROTECT_SECONDS</code> = 7200 s", ops.render_extraction_html())
+        # Shown with no rows at all, too.
+        empty = OperationsViewer(extract_protect_seconds=7200, orphan_grace_seconds=88200, clock=lambda: NOW)
+        self.assertIn("<code>EXTRACT_PROTECT_SECONDS</code> = 7200 s", empty.render_extraction_html())
+        self.assertIn("ORPHAN_GRACE_SECONDS</code> = 88200 s", empty.render_cleanup_html())
 
     def test_exact_threshold_seconds_are_shown(self) -> None:
         self.store().sync_candidates({Path("/data/x"): FileRecord(Path("/data/x"), 1, NOW - 99999)}, NOW)
@@ -681,6 +685,13 @@ class AtomicReportWriterTests(_Tmp):
                 while chunk := sock.recv(4096):
                     reply += chunk
         self.assertTrue(reply.startswith(b"HTTP/1.0 403") or reply.startswith(b"HTTP/1.1 403"), reply[:60])
+
+    def test_a_report_name_near_the_filesystem_limit_is_published_and_replaced(self) -> None:
+        target = self.dir / ("r" * 250 + ".json")
+        fileio.atomic_write_text(target, '{"n": 1}')
+        fileio.atomic_write_text(target, '{"n": 2}')
+        self.assertEqual(json.loads(target.read_text()), {"n": 2})
+        self.assertEqual([p.name for p in self.dir.iterdir()], [target.name])
 
     def test_cleaner_service_writes_through_the_atomic_writer(self) -> None:
         from unraid_cache_cleaner.models import RunReport

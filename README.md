@@ -221,7 +221,7 @@ Configuration is environment-variable-only. The table lists the Python runtime d
 | `PROTECT_SINGLE_FILE_PARENT_DIRS` | `true` | Protect the parent directory of every tracked single-file torrent below a watch root. This also skips unrelated siblings in a shared subdirectory; files directly at the watch root remain exact-file-only |
 | `EXCLUDED_GLOBS` | _(adds to defaults)_ | Extra basename or full-path glob patterns to skip, merged with the built-in defaults |
 | `STATE_DB_PATH` | `/config/state.sqlite3` | SQLite state database (WAL mode; also creates `-wal`/`-shm` sidecar files alongside it) |
-| `REPORT_PATH` | `/config/last-run.json` | JSON summary of the last run |
+| `REPORT_PATH` | `/config/last-run.json` | JSON summary of the last run. It is published by writing a temporary file in the same directory and renaming it over the report, so the directory must be writable, and a container that reads the report (a standalone `web` viewer) should mount the directory, not the single file: a bind mount of one file stays attached to the old file after each replacement |
 | `LOG_LEVEL` | `INFO` | Python log level |
 | `HTTP_MAX_ATTEMPTS` | `1` | Attempts per idempotent (GET/HEAD) request to qBittorrent/Plex/Radarr/Sonarr. `1` = no retry (default); raise it (e.g. `3`) to retry a transient 5xx / connection blip with exponential backoff instead of failing the read on the first hiccup. A non-idempotent POST (qBittorrent login) is never retried |
 

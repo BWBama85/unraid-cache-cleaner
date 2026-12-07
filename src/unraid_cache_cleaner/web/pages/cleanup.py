@@ -135,6 +135,22 @@ def _candidate_row(row: dict) -> str:
     )
 
 
+def _settings(payload: dict) -> str:
+    """The thresholds this page used, shown whether or not any candidate is listed."""
+
+    return (
+        '<p class="sub">A scan treats a file as eligible once it has been an orphan for '
+        f"{_esc(_duration(payload.get('orphan_grace_seconds')))} "
+        f"(<code>ORPHAN_GRACE_SECONDS</code> = {_esc(payload.get('orphan_grace_seconds'))} s) and is at least "
+        f"{_esc(_duration(payload.get('min_file_age_seconds')))} old "
+        f"(<code>MIN_FILE_AGE_SECONDS</code> = {_esc(payload.get('min_file_age_seconds'))} s). A dry run only "
+        "records the deletion it would make; a live run still checks each eligible file before deleting "
+        "it and can skip it or fail. A future mtime keeps a file young until that time passes. These are "
+        "this web process&#x27;s settings: a standalone <code>web</code> viewer must be given the "
+        "cleaner&#x27;s values, or its timers will not match the cleaner&#x27;s decisions.</p>"
+    )
+
+
 def _candidates(payload: dict) -> str:
     if not payload.get("state_available"):
         return (
@@ -146,17 +162,7 @@ def _candidates(payload: dict) -> str:
         return '<div class="empty">No orphan candidates. Nothing is waiting to be deleted.</div>'
     count = payload.get("candidate_count", len(rows))
     shown = f"{len(rows)} of {count}" if count > len(rows) else str(count)
-    head = (
-        f'<p class="sub">{_esc(shown)} candidate(s), oldest first. A scan treats a file as '
-        f"eligible once it has been an orphan for {_esc(_duration(payload.get('orphan_grace_seconds')))} "
-        f"(<code>ORPHAN_GRACE_SECONDS</code> = {_esc(payload.get('orphan_grace_seconds'))} s) and is at least "
-        f"{_esc(_duration(payload.get('min_file_age_seconds')))} old "
-        f"(<code>MIN_FILE_AGE_SECONDS</code> = {_esc(payload.get('min_file_age_seconds'))} s). A dry run only records the deletion it would make; "
-        "a live run still checks each eligible file before deleting it and can skip it or fail. "
-        "A future mtime keeps a file young until that time passes. These are this web "
-        "process&#x27;s settings: a standalone <code>web</code> viewer must be given the "
-        "cleaner&#x27;s values, or its timers will not match the cleaner&#x27;s decisions.</p>"
-    )
+    head = f'<p class="sub">{_esc(shown)} candidate(s), oldest first.</p>'
     return head + (
         "<table><thead><tr><th>Path</th><th>Size</th><th>First seen (UTC)</th><th>Grace</th>"
         "<th>File age</th><th>Status</th></tr></thead>"
@@ -216,6 +222,7 @@ def render_cleanup_html(payload: Optional[dict], *, nav: Optional[NavItems] = No
             "first cycle.</div>"
         )
     body.append("<h2>Orphan candidates</h2>")
+    body.append(_settings(payload))
     body.append(_candidates(payload))
     body.append("<h2>Recent actions</h2>")
     body.append(_actions(payload) or '<div class="empty">No action history is available yet.</div>')

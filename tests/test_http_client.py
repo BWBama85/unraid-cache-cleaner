@@ -223,6 +223,18 @@ class TaxonomyTests(unittest.TestCase):
         self.assertIn("HTTP 302 Found", str(redirected.exception))
         self.assertIn("refusing to follow", str(redirected.exception))
 
+    def test_a_refused_proxy_tunnel_never_carries_the_proxy_reason(self) -> None:
+        import traceback
+
+        refused = urllib.error.URLError(OSError("Tunnel connection failed: 407 SYNTHETIC-SECRET"))
+        client = _client(_RecordingOpener(_raiser(refused)))
+        with self.assertRaises(_DemoError) as ctx:
+            client.get_json("/thing")
+        formatted = "".join(traceback.format_exception(type(ctx.exception), ctx.exception, ctx.exception.__traceback__))
+        self.assertNotIn("SYNTHETIC-SECRET", formatted)
+        self.assertIn("the proxy refused the tunnel (HTTP 407 Proxy Authentication Required)", str(ctx.exception))
+        self.assertIn("Demo", str(ctx.exception))
+
     def test_url_error_maps_to_error_class_with_base_url(self) -> None:
         client = _client(_RecordingOpener(_raiser(urllib.error.URLError("refused"))))
         with self.assertRaises(_DemoError) as ctx:

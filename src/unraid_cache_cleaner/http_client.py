@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import ssl
 import time
 import urllib.error
@@ -65,6 +66,17 @@ class JsonHttpError(RuntimeError):
     def __init__(self, message: str, *, status_code: Optional[int] = None) -> None:
         super().__init__(message)
         self.status_code = status_code
+
+
+def _tunnel_status(exc: urllib.error.URLError) -> Optional[int]:
+    """The proxy's status code when ``exc`` is a refused HTTPS tunnel (``http.client`` raises
+    "Tunnel connection failed: <code> <reason>"), 0 when it has none, else ``None``."""
+
+    text = str(exc.reason)
+    if not text.startswith("Tunnel connection failed"):
+        return None
+    match = re.match(r"Tunnel connection failed: (\d{3})\b", text)
+    return int(match.group(1)) if match else 0
 
 
 class JsonHttpClient:
@@ -171,8 +183,16 @@ class JsonHttpClient:
         return self.error_class(f"{status_text(exc.code)} from {self.service_name}", status_code=exc.code)
 
     def _on_url_error(self, exc: urllib.error.URLError) -> Exception:
-        """Map a connect-phase failure (DNS/refused/handshake) to ``error_class``."""
+        """Map a connect-phase failure (DNS/refused/handshake) to ``error_class``. A proxy
+        that refuses the HTTPS tunnel gets a locally built message: its own reason text could
+        carry a reflected credential, so only its status code is kept."""
 
+        tunnel = _tunnel_status(exc)
+        if tunnel is not None:
+            refused = status_text(tunnel) if tunnel else "no status"
+            return self.error_class(
+                f"Unable to connect to {self.service_name} at {self.base_url}: the proxy refused the tunnel ({refused})"
+            )
         return self.error_class(
             f"Unable to connect to {self.service_name} at {self.base_url}: {exc.reason}"
         )
@@ -237,9 +257,11 @@ class JsonHttpClient:
                 self._sleep(delay)
                 attempt += 1
                 continue
-            if isinstance(cause, urllib.error.HTTPError):
-                # The raw HTTPError carries the server's reason text and body: keep it out of
-                # the traceback, which the logs print. The mapped error has what is safe.
+            if isinstance(cause, urllib.error.HTTPError) or (
+                isinstance(cause, urllib.error.URLError) and _tunnel_status(cause) is not None
+            ):
+                # The raw error carries the server's (or proxy's) reason text and body: keep it
+                # out of the traceback, which the logs print. The mapped error has what is safe.
                 raise mapped from None
             raise mapped from cause
 

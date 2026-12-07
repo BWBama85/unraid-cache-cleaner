@@ -86,6 +86,13 @@ def render_extraction_html(payload: Optional[dict], *, nav: Optional[NavItems] =
             "(<code>EXTRACT_ENABLED=false</code>). The rows below are whatever the ledger holds; a "
             "standalone <code>web</code> viewer should be given the cleaner&#x27;s setting.</div>"
         )
+    # The settings this page used, shown whether or not any row is listed.
+    body.append(
+        f'<p class="sub">This web process&#x27;s settings: <code>EXTRACT_ENABLED</code> = '
+        f'{"true" if enabled else "false"}, <code>EXTRACT_PROTECT_SECONDS</code> = '
+        f"{_esc(payload.get('protect_seconds'))} s. A standalone <code>web</code> viewer must be given "
+        "the cleaner&#x27;s values.</p>"
+    )
     archives = payload.get("archives") or []
     outputs = payload.get("outputs") or []
     if not payload.get("available"):
@@ -129,9 +136,7 @@ def render_extraction_html(payload: Optional[dict], *, nav: Optional[NavItems] =
         if outputs:
             body.append(
                 '<p class="sub">An extracted file is scheduled to stay protected from cleanup until '
-                f"<code>EXTRACT_PROTECT_SECONDS</code> ({_esc(payload.get('protect_seconds'))} s, this web "
-                "process&#x27;s setting; a standalone <code>web</code> viewer must be given the "
-                "cleaner&#x27;s value) after it was created, so Radarr or Sonarr can "
+                "<code>EXTRACT_PROTECT_SECONDS</code> after it was created, so Radarr or Sonarr can "
                 "import it. The time shown is that schedule for the current ledger entry. A successful "
                 "extraction of a replacement archive at the same path refreshes the protection of the "
                 "files it produces again and ends it early for the old files it does not produce.</p>"
