@@ -249,6 +249,26 @@ class TaxonomyTests(unittest.TestCase):
         self.assertNotIn("URLPASS", formatted)
         self.assertIn("sent a malformed HTTP response (BadStatusLine)", str(ctx.exception))
 
+    def test_the_retry_log_never_carries_the_configured_url(self) -> None:
+        import http.client
+
+        calls = []
+
+        def responder(request):
+            calls.append(request)
+            if len(calls) == 1:
+                raise http.client.BadStatusLine("garbage")
+            return json.dumps({"ok": True}).encode("utf-8")
+
+        client = _DemoClient("http://user:URLPASS@demo:9000", "SECRET-TOKEN", max_attempts=2)
+        client._opener, client.backoff_seconds = _RecordingOpener(responder), 0
+        with self.assertLogs("unraid_cache_cleaner.http_client", level="DEBUG") as logs:
+            self.assertEqual(client.get_json("/thing?x=1"), {"ok": True})
+        output = "\n".join(logs.output)
+        self.assertNotIn("URLPASS", output)
+        self.assertNotIn("x=1", output)
+        self.assertIn("Demo GET /thing failed (attempt 1/2)", output)
+
     def test_url_error_maps_to_error_class_with_base_url(self) -> None:
         client = _client(_RecordingOpener(_raiser(urllib.error.URLError("refused"))))
         with self.assertRaises(_DemoError) as ctx:
