@@ -190,9 +190,11 @@ two comparisons as `StateStore.get_eligible_candidates`, and a future mtime is f
 with its earliest eligible time. `/extraction` merges the `extractions` ledger (which only
 ever holds `claimed` or `extracted`) with each archive's latest recorded `extract` outcome
 over the whole history, because a deferral never claims and a failure releases its claim. The
-status is the ledger row's unless a live deferral or failure was recorded after it (a dry run's
-`would_extract` never consults the ledger, so it never decides the status); the latest recorded
-outcome of any kind is shown beside it as an observation. No list is row-capped; the claim
+status is the ledger row's whenever the ledger holds the archive; a deferral or failure
+recorded after the row (a replacement download, or a dry run's check, which the actions table
+cannot tell apart) is tagged beside it, and the latest recorded outcome of any kind is shown as
+an observation. Archives the ledger does not hold take their status from their latest outcome
+other than a dry run's `would_extract`. No list is row-capped; the claim
 token is never selected. `/logs` reads `logbuffer.RingBufferHandler`, a bounded deque on the root logger
 that `cli.configure_logging` installs (after the stderr handler) only for the `web`
 command and `service` with `WEB_ENABLED=true`. It formats each record at emit time under

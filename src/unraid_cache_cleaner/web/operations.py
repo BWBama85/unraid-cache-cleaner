@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import logging
 import math
-import threading
 import time
 from typing import Callable, Dict, List, Optional
 from urllib.parse import parse_qs
@@ -47,7 +46,7 @@ def _iso(epoch: Optional[float]) -> Optional[str]:
         return None
 
 
-def _is_run_report(value: object) -> bool:
+def is_run_report(value: object) -> bool:
     """Whether ``value`` has the shape ``CleanerService.write_report`` publishes: every field,
     with its type. Anything else (an empty object, a wrong type) is not a usable run report."""
 
@@ -102,7 +101,7 @@ _ACTION_FIELDS = ("path", "action", "status", "size", "message")
 def _validated_report(value: object) -> Optional[dict]:
     """The run report reduced to its validated fields, or ``None`` when it is not one."""
 
-    if not _is_run_report(value):
+    if not is_run_report(value):
         return None
     report = {key: value[key] for key in _REPORT_FIELDS}  # type: ignore[index]
     report["actions"] = [
@@ -143,8 +142,6 @@ class OperationsViewer:
         self._extract_enabled = bool(extract_enabled)
         self._protect = int(extract_protect_seconds)
         self._clock = clock
-        self._warned_report: object = None
-        self._warn_lock = threading.Lock()
 
     # -- nav predicates (must never raise) ------------------------------------ #
 
@@ -195,14 +192,6 @@ class OperationsViewer:
         now = self._clock()
         raw = self._call(self._report, "cleanup run report")
         report = _validated_report(raw)
-        if raw is not None and report is None:
-            # Once per report version (the provider returns the same object until the file
-            # changes), so polling cannot fill the log buffer with copies of this line.
-            with self._warn_lock:
-                first = raw is not self._warned_report
-                self._warned_report = raw
-            if first:
-                LOGGER.warning("cleanup run report does not have the shape the service writes; showing it as unreadable")
         state = self._call(self._cleanup_state, "cleanup state")
         state = state if isinstance(state, dict) else None
         candidates = [self._candidate(row, now) for row in (state or {}).get("candidates", [])]
@@ -312,11 +301,17 @@ class OperationsViewer:
         for entry in merged.values():
             status_source = self._status_outcome(entry)
             entry["outcome_current"] = status_source is not None
+            # A deferral or failure recorded after the ledger row (a replacement download at
+            # the same path, or a dry run, which never consults the ledger): shown beside the
+            # ledger's status, never in place of it.
+            entry["newer_outcome"] = bool(
+                entry["ledger_status"] is not None
+                and entry.get("outcome") in _OUTCOME_STATE
+                and self._outcome_is_newer(entry)
+            )
             if status_source is not None:
-                # The outcome that gives the status also gives the flag and size. Otherwise
-                # each field keeps its own source: the ledger's for the archive it claimed or
-                # extracted, and the latest outcome's (with the size it observed) in the
-                # latest-outcome column.
+                # Only an archive the ledger does not hold takes its status from an outcome,
+                # and then also its flag and size.
                 entry["future_mtime"] = status_source.get("message") in FUTURE_MTIME_MESSAGES
                 entry["size"] = status_source.get("observed_size")
                 entry["state"] = _OUTCOME_STATE.get(status_source.get("status")) or str(
@@ -338,26 +333,25 @@ class OperationsViewer:
         return sorted(merged.values(), key=lambda e: (-(e["last_change"] or 0), e["archive_path"]))
 
     @staticmethod
+    def _outcome_is_newer(entry: dict) -> bool:
+        stamps = [s for s in (entry["extracted_at"], entry["claimed_at"]) if s is not None]
+        return entry.get("outcome_at") is not None and (not stamps or entry["outcome_at"] > max(stamps))
+
+    @staticmethod
     def _status_outcome(entry: dict) -> Optional[dict]:
         """The recorded outcome that gives the archive's status, or ``None`` when the ledger
-        row does. With a ledger row, only a live deferral or failure recorded after the row's
-        last stamp does (a new download reusing an extracted path): a dry run's
-        ``would_extract`` does not consult the ledger, so it never decides the status, and a
-        dry run after a deferral leaves that deferral current. Without a ledger row, the
-        latest live outcome does, else the latest outcome (a dry run's)."""
+        row does. The ledger's row always does when there is one: telling a replacement
+        download from a dry run's or a transient result needs more than the actions table
+        records. Without a ledger row, the latest outcome other than a dry run's
+        ``would_extract`` does, else the latest outcome."""
 
-        live = entry.get("live")
-        if entry["ledger_status"] is None:
-            if live is not None:
-                return live
-            if entry.get("outcome") is None:
-                return None
-            return {"status": entry["outcome"], "message": entry["outcome_message"], "observed_size": entry["outcome_size"]}
-        if live is None or live.get("status") not in _OUTCOME_STATE:
+        if entry["ledger_status"] is not None:
             return None
-        stamps = [t for t in (entry["extracted_at"], entry["claimed_at"]) if t is not None]
-        live_at = _number(live.get("occurred_at"))
-        return live if not stamps or (live_at is not None and live_at > max(stamps)) else None
+        if entry.get("live") is not None:
+            return entry["live"]
+        if entry.get("outcome") is None:
+            return None
+        return {"status": entry["outcome"], "message": entry["outcome_message"], "observed_size": entry["outcome_size"]}
 
     @staticmethod
     def _ledger_state(entry: dict) -> str:

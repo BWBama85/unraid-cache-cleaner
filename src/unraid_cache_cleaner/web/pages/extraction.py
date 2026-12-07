@@ -25,6 +25,9 @@ def _archive_row(row: dict) -> str:
     tags = _tag(state, _STATE_CSS.get(state, "unknown"))
     if row.get("future_mtime"):
         tags += " " + _tag("future mtime", "bad")
+    if row.get("newer_outcome"):
+        # Recorded after the ledger row: a replacement download, or a dry run's check.
+        tags += " " + _tag(f'newer: {str(row.get("outcome")).replace("_", " ")}', "unknown")
     if row.get("status_id") is not None and row.get("status_id") != row.get("outcome_id"):
         # The status was set by an earlier outcome than the latest one shown: give its reason.
         reason = f'since {_esc(_stamp(row.get("status_at")))}'
@@ -103,10 +106,12 @@ def render_extraction_html(payload: Optional[dict], *, nav: Optional[NavItems] =
         if archives:
             body.append(
                 '<p class="sub">Newest first. The status is the ledger&#x27;s for claimed and extracted '
-                "archives unless the service recorded a deferral or failure after it (deferrals and "
-                "failures leave no ledger row). The claimed and extracted times are always the ledger&#x27;s; "
-                "the size follows the status (the ledger&#x27;s archive, or the deferral or failure that "
-                "replaced its status). The last column is the latest outcome the service "
+                "archives; other archives take it from the outcomes the service recorded (deferrals and "
+                "failures leave no ledger row). A deferral or failure recorded after an archive&#x27;s "
+                "ledger row (a replacement download at the same path, or a dry run&#x27;s check) is "
+                "tagged <em>newer</em> beside the ledger&#x27;s status; the headline counts follow the "
+                "status column. The claimed and extracted times and the size are the ledger&#x27;s "
+                "when it holds the archive. The last column is the latest outcome the service "
                 "recorded, with its time and the size it observed. A dry run reports every archive "
                 "it would extract, extracted ones included. The one-shot <code>extract</code> command "
                 "records no outcome.</p>"

@@ -28,7 +28,11 @@ ActionHistoryProvider = Callable[[], Optional[List[dict]]]
 
 
 def file_report_provider(
-    path: Path, *, label: str = "Plex duplicate report", malformed: Optional[dict] = None
+    path: Path,
+    *,
+    label: str = "Plex duplicate report",
+    malformed: Optional[dict] = None,
+    validate: Optional[Callable[[dict], bool]] = None,
 ) -> ReportProvider:
     """A provider that reads and parses the on-disk report at ``path``.
 
@@ -42,6 +46,12 @@ def file_report_provider(
     re-parse an unchanged report (which can be large) on every request; the
     atomic writer bumps ``mtime`` on publish, so a fresh report is picked up on
     the next request.
+
+    ``validate`` rejects a JSON object without the expected shape, and ``malformed`` is
+    returned (a fresh copy per file version) for a file that is there but unusable, so a
+    caller can tell it from a missing one. Each version is parsed, and warned about, once:
+    one request populates the cache while concurrent ones wait for it, and only the newest
+    version is published, so a slow read of an older version cannot replace a newer one.
     """
 
     cache: dict = {}  # {"entry": ((mtime, size), Optional[dict])}
@@ -67,13 +77,15 @@ def file_report_provider(
                 entry = cache.get("entry")
                 if entry is not None and entry[0] == key:
                     return entry[1]
-                value = _parse_report(fd, path, label)
+                value, problem = _parse_report(fd)
+                if value is not None and validate is not None and not validate(value):
+                    value, problem = None, "does not have the expected shape"
                 if value is None and malformed is not None:
-                    # The file is there but is not a JSON object: ``malformed`` lets a caller
-                    # tell that apart from a missing file (the Plex viewer keeps ``None`` for
-                    # both). A copy per file version, so a caller can tell one bad version from
-                    # the next.
                     value = dict(malformed)
+                if entry is not None and key[0] < entry[0][0]:
+                    return value  # an older version read late: neither published nor warned
+                if problem:
+                    LOGGER.warning("%s at %s %s; showing it as unavailable", label, path, problem)
                 cache["entry"] = (key, value)
                 return value
         finally:
@@ -117,22 +129,25 @@ def _open_regular(path: Path) -> Optional[Tuple[int, os.stat_result]]:
         return None
 
 
-def _parse_report(fd: int, path: Path, label: str) -> Optional[dict]:
+def _parse_report(fd: int) -> Tuple[Optional[dict], Optional[str]]:
+    """The report as a JSON object, or ``None`` and why it is not one (the caller decides
+    whether to warn)."""
+
     try:
         os.set_blocking(fd, True)
         with os.fdopen(fd, "r", encoding="utf-8", closefd=False) as handle:
             text = handle.read()
-    except (OSError, UnicodeDecodeError, ValueError):
-        return None
+    except UnicodeDecodeError:
+        return None, "is not valid UTF-8"
+    except (OSError, ValueError):
+        return None, None
     try:
         data = json.loads(text)
-    except (json.JSONDecodeError, ValueError, UnicodeDecodeError, RecursionError):
-        LOGGER.warning("%s at %s is not valid JSON; showing empty state", label, path)
-        return None
+    except (json.JSONDecodeError, ValueError, RecursionError):
+        return None, "is not valid JSON"
     if not isinstance(data, dict):
-        LOGGER.warning("%s at %s is not a JSON object; showing empty state", label, path)
-        return None
-    return data
+        return None, "is not a JSON object"
+    return data, None
 
 
 class DuplicateReportViewer:

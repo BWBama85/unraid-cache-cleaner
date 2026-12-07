@@ -29,6 +29,7 @@ from unraid_cache_cleaner.state import (  # noqa: E402
     StateStore,
 )
 from unraid_cache_cleaner.web import DuplicateReportServer, DuplicateReportViewer, OperationsViewer  # noqa: E402
+from unraid_cache_cleaner.web.operations import is_run_report  # noqa: E402
 from unraid_cache_cleaner.web.viewer import file_report_provider  # noqa: E402
 
 import test_extractor as tx  # noqa: E402
@@ -148,7 +149,9 @@ class CleanupTests(_Tmp):
 
     def _ops(self, now: float = NOW) -> OperationsViewer:
         return OperationsViewer(
-            report=file_report_provider(self.dir / "last-run.json", label="cleanup run report", malformed={}),
+            report=file_report_provider(
+                self.dir / "last-run.json", label="cleanup run report", malformed={}, validate=is_run_report
+            ),
             cleanup_state=CleanupStateReader(self.db),
             orphan_grace_seconds=GRACE,
             min_file_age_seconds=MIN_AGE,
@@ -386,11 +389,26 @@ class CleanupTests(_Tmp):
                 thread.join(10)
         self.assertEqual(len(logs.output), 1, logs.output)
 
+    def test_a_late_read_of_an_older_version_neither_replaces_nor_rewarns(self) -> None:
+        report = self.dir / "last-run.json"
+        provider = file_report_provider(report, label="cleanup run report", malformed={}, validate=is_run_report)
+        with self.assertLogs("unraid_cache_cleaner.web", level="WARNING") as logs:
+            report.write_text('{"b": 2}')
+            os.utime(report, (NOW + 10, NOW + 10))
+            newer = provider()
+            report.write_text('{"a": 1}')  # an older version, as a slow reader would have seen it
+            os.utime(report, (NOW, NOW))
+            self.assertEqual(provider(), {})
+            report.write_text('{"b": 2}')
+            os.utime(report, (NOW + 10, NOW + 10))
+            self.assertIs(provider(), newer, "the newer version stayed cached")
+        self.assertEqual(len(logs.output), 1, logs.output)
+
     def test_a_malformed_report_is_warned_about_once_per_version(self) -> None:
         report = self.dir / "last-run.json"
         report.write_text("{torn")
         ops = self._ops()
-        with self.assertLogs("unraid_cache_cleaner.web.operations", level="WARNING") as logs:
+        with self.assertLogs("unraid_cache_cleaner.web", level="WARNING") as logs:
             for _ in range(5):
                 self.assertTrue(ops.cleanup_api()["report_malformed"])
             report.write_text('{"still": "wrong"}')
@@ -694,16 +712,17 @@ class ExtractionTests(_Tmp):
         self.assertIn("2027-01-15 07:58:30", html)  # extracted at NOW - 90
         self.assertIn("skipped present at 2027-01-15 07:59:59", html)
 
-    def test_a_newer_deferral_of_a_reused_path_wins_over_the_old_extraction(self) -> None:
+    def test_a_newer_deferral_of_a_reused_path_is_tagged_beside_the_extraction(self) -> None:
         self._seed()
         self.store().record_actions(
             [ActionRecord(Path("/data/done.rar"), "extract", "deferred_incomplete", 0, "settling")], NOW - 1
         )
         payload = self._ops().extraction_api()
         done = next(a for a in payload["archives"] if a["archive_path"] == "/data/done.rar")
-        self.assertEqual(done["state"], "deferred")
+        self.assertEqual((done["state"], done["newer_outcome"], done["outcome"]), ("extracted", True, "deferred_incomplete"))
         self.assertEqual(done["extracted_at"], NOW - 90)
-        self.assertEqual(payload["counts"], {"extracted": 0, "deferred": 2, "failed": 1})
+        self.assertEqual(payload["counts"], {"extracted": 1, "deferred": 1, "failed": 1})
+        self.assertIn("newer: deferred incomplete", self._ops().render_extraction_html())
 
     def test_an_old_future_mtime_deferral_does_not_flag_a_later_extraction(self) -> None:
         store = self.store()
@@ -716,7 +735,7 @@ class ExtractionTests(_Tmp):
         (entry,) = self._ops().extraction_api()["archives"]
         self.assertEqual((entry["state"], entry["future_mtime"]), ("extracted", False))
 
-    def test_a_newer_outcome_sets_the_flag_and_size_not_the_old_ledger_row(self) -> None:
+    def test_the_ledger_row_keeps_its_own_flag_and_size_beside_a_newer_failure(self) -> None:
         store = self.store()
         claim = store.claim_extraction(Path("/data/re.rar"), NOW - 100, size=50, mtime=NOW + 9000)
         store.complete_extraction(Path("/data/re.rar"), [], NOW - 90, token=claim.token)
@@ -724,7 +743,10 @@ class ExtractionTests(_Tmp):
         store.record_actions([ActionRecord(Path("/data/new.rar"), "extract", "failed", 0, "old row")], NOW - 1)
         archives = {a["archive_path"]: a for a in self._ops().extraction_api()["archives"]}
         reused = archives["/data/re.rar"]
-        self.assertEqual((reused["state"], reused["future_mtime"], reused["size"]), ("failed", False, 77))
+        self.assertEqual(
+            (reused["state"], reused["future_mtime"], reused["size"], reused["outcome_size"], reused["newer_outcome"]),
+            ("extracted", True, 50, 77, True),
+        )
         self.assertIsNone(archives["/data/new.rar"]["size"], "a row without a recorded size stays unknown")
 
     def test_each_outcome_carries_the_size_observed_when_its_archive_was_processed(self) -> None:
@@ -766,7 +788,7 @@ class ExtractionTests(_Tmp):
         self.assertIn("would extract at 2027-01-15 07:59:59", ops.render_extraction_html())
         self.assertIn("77 B observed", ops.render_extraction_html())
 
-    def test_a_dry_run_after_a_deferral_leaves_the_deferral_current(self) -> None:
+    def test_outcomes_after_a_ledger_row_are_tagged_not_promoted(self) -> None:
         store = self.store()
         claim = store.claim_extraction(Path("/data/re.rar"), NOW - 100, size=50, mtime=NOW - 200)
         store.complete_extraction(Path("/data/re.rar"), [], NOW - 90, token=claim.token)
@@ -775,10 +797,10 @@ class ExtractionTests(_Tmp):
         ops = self._ops()
         payload = ops.extraction_api()
         (entry,) = payload["archives"]
-        self.assertEqual((entry["state"], entry["size"], entry["outcome"]), ("deferred", 60, "would_extract"))
-        self.assertEqual((entry["status_message"], entry["status_at"]), ("settling", NOW - 50))
-        self.assertEqual(payload["counts"], {"extracted": 0, "deferred": 1, "failed": 0})
-        self.assertIn("since 2027-01-15 07:59:10 UTC: settling", ops.render_extraction_html())
+        # The ledger's row gives the status; the latest outcome is shown beside it.
+        self.assertEqual((entry["state"], entry["size"], entry["outcome"]), ("extracted", 50, "would_extract"))
+        self.assertFalse(entry["newer_outcome"], "a dry run's would_extract is not a deferral or failure")
+        self.assertEqual(payload["counts"], {"extracted": 1, "deferred": 0, "failed": 0})
 
     def test_the_status_reason_shows_when_a_dry_run_shares_its_timestamp(self) -> None:
         store = self.store()
@@ -800,7 +822,7 @@ class ExtractionTests(_Tmp):
         store.complete_extraction(Path("/data/re.rar"), [], NOW - 90, token=claim.token)
         store.record_actions(
             [ActionRecord(Path("/data/re.rar"), "extract", "deferred_incomplete", 0, "integrity test error: tool",
-                          observed_size=50, dry_run=True)],
+                          observed_size=50)],
             NOW - 1,
         )
         payload = self._ops().extraction_api()

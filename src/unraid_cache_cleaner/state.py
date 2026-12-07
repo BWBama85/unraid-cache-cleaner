@@ -264,12 +264,9 @@ class ExtractionLedgerReader(_ReadOnlyStore):
             "SELECT output_path, archive_path, created_at FROM extraction_outputs "
             "ORDER BY created_at DESC, output_path ASC"
         ).fetchall() if has_outputs else []
-        # observed_size and dry_run are absent from a database the service has not upgraded yet.
+        # observed_size is absent from a database the service has not upgraded yet.
         columns = {row[1] for row in conn.execute("PRAGMA table_info(actions)")}
         observed = "observed_size" if "observed_size" in columns else "NULL AS observed_size"
-        # A dry run neither claims nor consults the ledger, so none of its outcomes (a
-        # would_extract, or a deferral its integrity test produced) can decide the status.
-        not_dry = " AND COALESCE(dry_run, 0) = 0" if "dry_run" in columns else ""
         latest = (
             "SELECT id, path, status, message, observed_size, occurred_at FROM ("
             f" SELECT id, path, status, message, {observed}, occurred_at, ROW_NUMBER() OVER ("
@@ -280,7 +277,7 @@ class ExtractionLedgerReader(_ReadOnlyStore):
         # its latest live one: a dry run's would_extract never consults the ledger, so it is
         # shown as an observation but never decides the status.
         outcomes = conn.execute(latest.format("")).fetchall()
-        live = conn.execute(latest.format(" AND status != ?" + not_dry), (WOULD_EXTRACT,)).fetchall()
+        live = conn.execute(latest.format(" AND status != ?"), (WOULD_EXTRACT,)).fetchall()
         return {
             "archives": [dict(row) for row in archives],
             "outputs": [dict(row) for row in outputs],
@@ -578,8 +575,7 @@ class StateStore:
             )
             # The size an extract outcome measured (#117): NULL in older rows and when nothing
             # was measured, so a measured 0 stays distinct from "not recorded".
-            # Whether a dry run recorded the row: NULL in older rows, read as a live run.
-            self._ensure_columns("actions", {"observed_size": "INTEGER", "dry_run": "INTEGER"})
+            self._ensure_columns("actions", {"observed_size": "INTEGER"})
             # Files produced by extraction. The deletion planner consults these
             # as first-party protected inputs (Child C) so extracted media is not
             # deleted before Radarr/Sonarr import it, even after the source
@@ -720,12 +716,12 @@ class StateStore:
         with self._connection:
             self._connection.executemany(
                 """
-                INSERT INTO actions (path, action, status, size, message, occurred_at, observed_size, dry_run)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO actions (path, action, status, size, message, occurred_at, observed_size)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
                     (str(action.path), action.action, action.status, action.size, action.message, now,
-                     action.observed_size, None if action.dry_run is None else int(action.dry_run))
+                     action.observed_size)
                     for action in actions
                 ],
             )
