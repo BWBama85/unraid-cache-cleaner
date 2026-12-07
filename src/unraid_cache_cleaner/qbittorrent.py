@@ -109,22 +109,34 @@ class QbittorrentClient(JsonHttpClient):
                 "QBITTORRENT_USERNAME is required. Do not rely on container-local localhost access."
             )
 
-        response = self._request(
-            "POST",
-            "/api/v2/auth/login",
-            form_data={
-                "username": self.username,
-                "password": self.password,
-            },
-            allow_reauth=False,
-        ).strip()
+        try:
+            response = self._request(
+                "POST",
+                "/api/v2/auth/login",
+                form_data={
+                    "username": self.username,
+                    "password": self.password,
+                },
+                allow_reauth=False,
+            ).strip()
+        except QbittorrentClientError as exc:
+            if exc.status_code is None:
+                raise
+            # An error body from the login endpoint (or a proxy in front of it) can echo the
+            # submitted form, password included: keep the status, never the body.
+            raise QbittorrentClientError(
+                f"qBittorrent login failed: HTTP {exc.status_code} from /api/v2/auth/login",
+                status_code=exc.status_code,
+            ) from None
         # "Ok." is the normal success response. When this client is exempt from
         # authentication (qBittorrent's "bypass authentication for localhost" or a
         # whitelisted subnet), the login endpoint instead returns an empty 204
         # body. Treat that as success too; only a non-empty, non-"Ok." body such
         # as "Fails." is an actual login failure.
         if response not in ("Ok.", ""):
-            raise QbittorrentClientError(f"qBittorrent login failed: {response}")
+            # The body is not echoed for the same reason; "Fails." is the WebUI's rejection.
+            reason = "credentials rejected" if response == "Fails." else "unexpected response from /api/v2/auth/login"
+            raise QbittorrentClientError(f"qBittorrent login failed: {reason}")
         self._authenticated = True
 
     def fetch_default_save_path(self) -> Path:

@@ -40,6 +40,9 @@ T = TypeVar("T")
 # cycle, exactly as before — just far less often.
 _BUSY_TIMEOUT_SECONDS = 30.0
 
+#: How long a web read waits for the state database to open before showing it as unavailable.
+_OPEN_TIMEOUT_SECONDS = 2.0
+
 # A claim held by a crashed extraction would otherwise block that archive from
 # ever being retried. A claim older than this is considered abandoned and may be
 # reclaimed. Comfortably longer than any real extraction (unar's own timeout is
@@ -104,6 +107,7 @@ class _ReadOnlyStore:
         self._lock = threading.Lock()
         self._conn: Optional[sqlite3.Connection] = None
         self._identity: Optional[tuple] = None
+        self._opening: Optional[threading.Thread] = None
 
     def _read(self, query: Callable[[sqlite3.Connection], T]) -> Optional[T]:
         """Run ``query`` inside one read transaction (a single WAL snapshot, so related
@@ -139,6 +143,28 @@ class _ReadOnlyStore:
             self._conn = None
         if identity is None:
             return None
+        # SQLite opens the path by name (it must, to find the -wal and -shm files beside it),
+        # so the path can still change between the check above and the open. The open runs
+        # on a helper thread and is waited for only briefly: an open that blocks (a FIFO
+        # swapped in) leaves this request, the reader lock and the navigation unavailable for
+        # a moment, never hung, and no second open starts while it is stuck.
+        if self._opening is not None and self._opening.is_alive():
+            return None
+        result: dict = {}
+        opener = threading.Thread(target=self._open, args=(result,), daemon=True)
+        self._opening = opener
+        opener.start()
+        opener.join(_OPEN_TIMEOUT_SECONDS)
+        if opener.is_alive():
+            LOGGER.warning("opening the state database at %s did not finish; showing unavailable", self._db_path)
+            return None
+        conn = result.get("conn")
+        if conn is None:
+            return None
+        self._conn, self._identity = conn, identity
+        return conn
+
+    def _open(self, result: dict) -> None:
         try:
             uri = self._db_path.absolute().as_uri() + "?mode=ro"
             conn = sqlite3.connect(
@@ -148,9 +174,8 @@ class _ReadOnlyStore:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA query_only=ON")
         except (sqlite3.DatabaseError, ValueError):
-            return None
-        self._conn, self._identity = conn, identity
-        return conn
+            return
+        result["conn"] = conn
 
 
 class WebActionHistoryReader(_ReadOnlyStore):

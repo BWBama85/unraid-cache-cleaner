@@ -167,6 +167,24 @@ class LoginTests(unittest.TestCase):
                 client.login()
         self.assertFalse(client._authenticated)
 
+    def test_a_login_error_never_carries_the_response_body(self) -> None:
+        # A proxy that rejects the login can echo the submitted form, JSON-escaped or not.
+        echoed = json.dumps({"error": "denied", "form": {"username": "admin", "password": 'ab"cd'}})
+        client = self._client()
+        http_error = QbittorrentClientError(f"HTTP 400 from qBittorrent: {echoed}", status_code=400)
+        with mock.patch.object(client, "_read_text", side_effect=http_error):
+            with self.assertRaises(QbittorrentClientError) as raised:
+                client.login()
+        self.assertEqual(str(raised.exception), "qBittorrent login failed: HTTP 400 from /api/v2/auth/login")
+        self.assertEqual(raised.exception.status_code, 400)
+        self.assertIsNone(raised.exception.__cause__)
+        self.assertTrue(raised.exception.__suppress_context__)
+        with mock.patch.object(client, "_request", return_value=f"rejected {echoed}"):
+            with self.assertRaises(QbittorrentClientError) as unexpected:
+                client.login()
+        self.assertNotIn("cd", str(unexpected.exception))
+        self.assertNotIn("password", str(unexpected.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

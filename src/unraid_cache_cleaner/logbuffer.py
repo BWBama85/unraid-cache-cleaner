@@ -32,9 +32,13 @@ def _secret_forms(secrets: Iterable[str]) -> List[str]:
         for value in (secret, secret.strip()):
             if not value:
                 continue
-            # As written, as repr quotes it, and URL- and form-encoded (a login form body or
-            # a URL echoed back in an error).
-            forms.update((value, repr(value)[1:-1], quote(value, safe=""), quote_plus(value)))
+            forms.update((value, repr(value)[1:-1]))
+            # URL- and form-encoded, when the value can be encoded at all (an environment
+            # value with a non-UTF-8 byte arrives surrogate-escaped and cannot).
+            try:
+                forms.update((quote(value, safe=""), quote_plus(value)))
+            except UnicodeEncodeError:
+                pass
             for encoding in ("utf-8", "latin-1"):
                 try:
                     forms.add(repr(value.encode(encoding))[2:-1])
