@@ -142,6 +142,7 @@ class OperationsViewer:
         self._extract_enabled = bool(extract_enabled)
         self._protect = int(extract_protect_seconds)
         self._clock = clock
+        self._warned_report: object = None
 
     # -- nav predicates (must never raise) ------------------------------------ #
 
@@ -192,7 +193,10 @@ class OperationsViewer:
         now = self._clock()
         raw = self._call(self._report, "cleanup run report")
         report = _validated_report(raw)
-        if raw is not None and report is None:
+        if raw is not None and report is None and raw is not self._warned_report:
+            # Once per report version (the provider returns the same object until the file
+            # changes), so polling cannot fill the log buffer with copies of this line.
+            self._warned_report = raw
             LOGGER.warning("cleanup run report does not have the shape the service writes; showing it as unreadable")
         state = self._call(self._cleanup_state, "cleanup state")
         state = state if isinstance(state, dict) else None

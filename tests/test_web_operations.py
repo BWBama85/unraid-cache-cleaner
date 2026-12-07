@@ -361,6 +361,27 @@ class CleanupTests(_Tmp):
         self.assertIn("standalone <code>web</code> viewer must be given the cleaner", cleanup)
         self.assertIn("(7200 s, this web process", ops.render_extraction_html())
 
+    def test_exact_threshold_seconds_are_shown(self) -> None:
+        self.store().sync_candidates({Path("/data/x"): FileRecord(Path("/data/x"), 1, NOW - 99999)}, NOW)
+        ops = OperationsViewer(
+            cleanup_state=CleanupStateReader(self.db), orphan_grace_seconds=88200, min_file_age_seconds=MIN_AGE,
+            clock=lambda: NOW,
+        )
+        self.assertIn("ORPHAN_GRACE_SECONDS</code> = 88200 s", ops.render_cleanup_html())
+
+    def test_a_malformed_report_is_warned_about_once_per_version(self) -> None:
+        report = self.dir / "last-run.json"
+        report.write_text("{torn")
+        ops = self._ops()
+        with self.assertLogs("unraid_cache_cleaner.web.operations", level="WARNING") as logs:
+            for _ in range(5):
+                self.assertTrue(ops.cleanup_api()["report_malformed"])
+            report.write_text('{"still": "wrong"}')
+            os.utime(report, (NOW + 1, NOW + 1))
+            self.assertTrue(ops.cleanup_api()["report_malformed"])
+            self.assertTrue(ops.cleanup_api()["report_malformed"])
+        self.assertEqual(len(logs.output), 2, logs.output)
+
     def test_every_candidate_is_reachable(self) -> None:
         records = {
             Path(f"/data/c{i:04d}"): FileRecord(Path(f"/data/c{i:04d}"), 1, NOW - MIN_AGE) for i in range(1001)
@@ -829,6 +850,14 @@ class ExtractionTests(_Tmp):
         conn = sqlite3.connect(self.db)
         self.assertEqual(conn.execute("SELECT sql FROM sqlite_master ORDER BY name").fetchall(), schema)
         conn.close()
+
+    def test_a_disabled_viewer_reading_an_active_claim_does_not_call_it_history(self) -> None:
+        store = self.store()
+        store.claim_extraction(Path("/data/busy.rar"), NOW - 10, size=60, mtime=NOW - 400)
+        html = self._ops(enabled=False).render_extraction_html()
+        self.assertIn("disabled in this web process", html)
+        self.assertNotIn("history from when it was on", html)
+        self.assertIn("/data/busy.rar", html)
 
     def test_failure_message_is_escaped(self) -> None:
         self._seed()

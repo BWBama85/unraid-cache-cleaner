@@ -75,8 +75,9 @@ def render_extraction_html(payload: Optional[dict], *, nav: Optional[NavItems] =
     enabled = payload.get("extract_enabled")
     if not enabled:
         body.append(
-            '<div class="warn">RAR extraction is disabled (<code>EXTRACT_ENABLED=false</code>). '
-            "Rows below are history from when it was on.</div>"
+            '<div class="warn">RAR extraction is disabled in this web process '
+            "(<code>EXTRACT_ENABLED=false</code>). The rows below are whatever the ledger holds; a "
+            "standalone <code>web</code> viewer should be given the cleaner&#x27;s setting.</div>"
         )
     archives = payload.get("archives") or []
     outputs = payload.get("outputs") or []

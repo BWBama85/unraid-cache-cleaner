@@ -60,10 +60,11 @@ def file_report_provider(
             if entry is not None and entry[0] == key:
                 return entry[1]
             value = _parse_report(fd, path, label)
-            if value is None:
+            if value is None and malformed is not None:
                 # The file is there but is not a JSON object: ``malformed`` lets a caller tell
-                # that apart from a missing file (the Plex viewer keeps ``None`` for both).
-                value = malformed
+                # that apart from a missing file (the Plex viewer keeps ``None`` for both). A
+                # copy per file version, so a caller can tell one bad version from the next.
+                value = dict(malformed)
             cache["entry"] = (key, value)
             return value
         finally:
