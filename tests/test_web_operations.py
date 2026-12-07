@@ -29,8 +29,7 @@ from unraid_cache_cleaner.state import (  # noqa: E402
     StateStore,
 )
 from unraid_cache_cleaner.web import DuplicateReportServer, DuplicateReportViewer, OperationsViewer  # noqa: E402
-from unraid_cache_cleaner.web.operations import validated_report  # noqa: E402
-from unraid_cache_cleaner.web.viewer import file_report_provider  # noqa: E402
+from unraid_cache_cleaner.web.operations import RunReportReader  # noqa: E402
 
 import test_extractor as tx  # noqa: E402
 import test_web_actions as wa  # noqa: E402
@@ -149,9 +148,7 @@ class CleanupTests(_Tmp):
 
     def _ops(self, now: float = NOW) -> OperationsViewer:
         return OperationsViewer(
-            report=file_report_provider(
-                self.dir / "last-run.json", label="cleanup run report", malformed={}, prepare=validated_report
-            ),
+            report=RunReportReader(self.dir / "last-run.json"),
             cleanup_state=CleanupStateReader(self.db),
             orphan_grace_seconds=GRACE,
             min_file_age_seconds=MIN_AGE,
@@ -321,40 +318,31 @@ class CleanupTests(_Tmp):
         self.assertEqual(results, [True] * 11)
         self.assertEqual(spy.call_count, 1)
 
-    def test_a_failed_read_overtaken_by_a_replacement_stays_silent(self) -> None:
-        from unraid_cache_cleaner.web import viewer
+    def test_a_failed_read_is_unreadable_and_retried(self) -> None:
+        from unraid_cache_cleaner.web import operations
 
         report = self.dir / "last-run.json"
         report.write_text(json.dumps(self.REPORT))
-        provider = file_report_provider(report, label="cleanup run report", malformed={}, prepare=validated_report)
+        reader = RunReportReader(report)
+        with mock.patch.object(operations.os, "fdopen", side_effect=OSError("I/O error")):
+            self.assertEqual(reader(), ("unreadable", None))
+        status, value = reader()  # same metadata, read again
+        self.assertEqual((status, value["torrent_count"]), ("ok", 4))
 
-        def replace_then_fail(fd):
-            replacement = self.dir / "next.json"
-            replacement.write_text(json.dumps(dict(self.REPORT, torrent_count=9)))
-            os.replace(replacement, report)
-            raise OSError("I/O error on the old file")
-
-        with mock.patch.object(viewer.LOGGER, "warning") as warning:  # assertNoLogs is 3.10+
-            with mock.patch.object(viewer, "_parse_report", side_effect=replace_then_fail):
-                self.assertIsNone(provider())
-            self.assertEqual(provider()["torrent_count"], 9)
-        warning.assert_not_called()
-
-    def test_a_failed_read_is_retried_and_warned_once(self) -> None:
-        from unraid_cache_cleaner.web import viewer
-
+    def test_a_report_this_process_cannot_read_is_unreadable_until_access_returns(self) -> None:
         report = self.dir / "last-run.json"
         report.write_text(json.dumps(self.REPORT))
-        provider = file_report_provider(report, label="cleanup run report", malformed={}, prepare=validated_report)
-        real_parse = viewer._parse_report
-        with self.assertLogs("unraid_cache_cleaner.web", level="WARNING") as logs:
-            with mock.patch.object(viewer, "_parse_report", side_effect=OSError("I/O error")):
-                self.assertIsNone(provider())
-                self.assertIsNone(provider())
-            self.assertEqual(provider()["torrent_count"], 4)  # same metadata, read again
-        self.assertEqual(len(logs.output), 1, logs.output)
-        self.assertIn("could not be read", logs.output[0])
-        self.assertIs(viewer._parse_report, real_parse)
+        os.chmod(report, 0)
+        self.addCleanup(os.chmod, report, 0o644)
+        if os.access(report, os.R_OK):
+            self.skipTest("running with privileges that ignore file modes")
+        reader = RunReportReader(report)
+        self.assertEqual(reader(), ("unreadable", None))
+        payload = OperationsViewer(report=reader, clock=lambda: NOW).cleanup_api()
+        self.assertEqual((payload["report_unreadable"], payload["report_available"]), (True, False))
+        self.assertIn("cannot read it", OperationsViewer(report=reader, clock=lambda: NOW).render_cleanup_html())
+        os.chmod(report, 0o644)
+        self.assertEqual(reader()[0], "ok")
 
     def test_only_validated_report_fields_are_forwarded(self) -> None:
         extra = json.dumps(dict(self.REPORT, extra="EXTRA")).replace('"EXTRA"', "1e400")
@@ -434,84 +422,59 @@ class CleanupTests(_Tmp):
         )
         self.assertIn("ORPHAN_GRACE_SECONDS</code> = 88200 s", ops.render_cleanup_html())
 
-    def test_concurrent_cold_reads_of_a_malformed_report_warn_once(self) -> None:
-        (self.dir / "last-run.json").write_text('{"still": "wrong"}')
-        ops = self._ops()
-        start = threading.Barrier(8)
-
-        def read() -> None:
-            start.wait(5)
-            ops.cleanup_api()
-
-        with self.assertLogs("unraid_cache_cleaner.web", level="WARNING") as logs:
-            threads = [threading.Thread(target=read) for _ in range(8)]
-            for thread in threads:
-                thread.start()
-            for thread in threads:
-                thread.join(10)
-        self.assertEqual(len(logs.output), 1, logs.output)
-
-    def test_a_read_overtaken_by_a_replacement_neither_publishes_nor_warns(self) -> None:
-        from unraid_cache_cleaner.web import viewer
+    def test_a_read_overtaken_by_a_replacement_is_not_cached(self) -> None:
+        from unraid_cache_cleaner.web import operations
 
         report = self.dir / "last-run.json"
         report.write_text('{"a": 1}')
-        provider = file_report_provider(report, label="cleanup run report", malformed={}, prepare=validated_report)
-        real_parse = viewer._parse_report
+        reader = RunReportReader(report)
+        real_loads = operations.json.loads
 
-        def parse_then_replace(fd):
-            result = real_parse(fd)
+        def loads_then_replace(text):
             replacement = self.dir / "next.json"
-            replacement.write_text('{"b": 22}')
+            replacement.write_text(json.dumps(dict(self.REPORT, torrent_count=22)))
             os.replace(replacement, report)  # the writer publishes a new version mid-read
-            return result
+            return real_loads(text)
 
-        with self.assertLogs("unraid_cache_cleaner.web", level="WARNING") as logs:
-            with mock.patch.object(viewer, "_parse_report", side_effect=parse_then_replace):
-                self.assertEqual(provider(), {})  # the version it read, not published
-            self.assertEqual(provider(), {})  # the current version, published and warned once
-            self.assertEqual(provider(), {})
-        self.assertEqual(len(logs.output), 1, logs.output)
-        self.assertIn("does not have the expected shape", logs.output[0])
+        with mock.patch.object(operations.json, "loads", side_effect=loads_then_replace):
+            self.assertEqual(reader(), ("malformed", None))  # the version it read
+        status, value = reader()  # the current version, read now rather than the stale result
+        self.assertEqual((status, value["torrent_count"]), ("ok", 22))
 
     def test_a_same_size_replacement_with_a_preserved_mtime_is_a_new_version(self) -> None:
         report = self.dir / "last-run.json"
         report.write_text(json.dumps(CleanupTests.REPORT))
         os.utime(report, (NOW, NOW))
-        provider = file_report_provider(report, label="cleanup run report", malformed={}, prepare=validated_report)
-        self.assertEqual(provider()["torrent_count"], 4)
+        reader = RunReportReader(report)
+        self.assertEqual(reader()[1]["torrent_count"], 4)
         replacement = self.dir / "next.json"
         replacement.write_text(json.dumps(dict(CleanupTests.REPORT, torrent_count=7)))
         os.utime(replacement, (NOW, NOW))
         self.assertEqual(replacement.stat().st_size, report.stat().st_size)
         os.replace(replacement, report)
-        self.assertEqual(provider()["torrent_count"], 7)
+        self.assertEqual(reader()[1]["torrent_count"], 7)
 
-    def test_a_restored_report_with_an_earlier_mtime_is_cached_and_warned_once(self) -> None:
+    def test_a_restored_report_with_an_earlier_mtime_is_read_and_cached(self) -> None:
         report = self.dir / "last-run.json"
-        provider = file_report_provider(report, label="cleanup run report", malformed={}, prepare=validated_report)
-        with self.assertLogs("unraid_cache_cleaner.web", level="WARNING") as logs:
-            report.write_text('{"b": 2}')
-            os.utime(report, (NOW + 10, NOW + 10))
-            provider()
-            report.write_text('{"a": 1}')  # restored from a backup, with an older mtime
-            os.utime(report, (NOW, NOW))
-            first = provider()
-            self.assertIs(provider(), first, "the restored version is cached")
-        self.assertEqual(len(logs.output), 2, logs.output)
+        reader = RunReportReader(report)
+        report.write_text(json.dumps(self.REPORT))
+        os.utime(report, (NOW + 10, NOW + 10))
+        self.assertEqual(reader()[0], "ok")
+        report.write_text('{"a": 1}')  # restored from a backup, with an older mtime
+        os.utime(report, (NOW, NOW))
+        first = reader()
+        self.assertEqual(first, ("malformed", None))
+        self.assertIs(reader(), first, "the restored version is cached")
 
-    def test_a_malformed_report_is_warned_about_once_per_version(self) -> None:
-        report = self.dir / "last-run.json"
-        report.write_text("{torn")
+    def test_the_reader_logs_nothing_however_often_a_bad_report_is_polled(self) -> None:
+        from unraid_cache_cleaner.web import operations
+
+        (self.dir / "last-run.json").write_text("{torn")
         ops = self._ops()
-        with self.assertLogs("unraid_cache_cleaner.web", level="WARNING") as logs:
+        with mock.patch.object(operations.LOGGER, "warning") as warning:
             for _ in range(5):
                 self.assertTrue(ops.cleanup_api()["report_malformed"])
-            report.write_text('{"still": "wrong"}')
-            os.utime(report, (NOW + 1, NOW + 1))
-            self.assertTrue(ops.cleanup_api()["report_malformed"])
-            self.assertTrue(ops.cleanup_api()["report_malformed"])
-        self.assertEqual(len(logs.output), 2, logs.output)
+        warning.assert_not_called()
 
     def test_every_candidate_is_reachable(self) -> None:
         records = {
@@ -604,7 +567,7 @@ class AtomicReportWriterTests(_Tmp):
         self.assertEqual(os.stat(target).st_mode & 0o777, 0o640)
 
     def test_a_report_swapped_for_a_fifo_after_inspection_is_not_read(self) -> None:
-        from unraid_cache_cleaner.web import viewer
+        from unraid_cache_cleaner.web import operations as viewer
 
         report = self.dir / "last-run.json"
         report.write_text('{"n": 1}')
@@ -619,14 +582,14 @@ class AtomicReportWriterTests(_Tmp):
             return real_open(path, *args, **kwargs)
 
         with mock.patch.object(viewer.os, "open", side_effect=swap_then_open):
-            self.assertIsNone(file_report_provider(report, label="cleanup run report")())
+            self.assertEqual(RunReportReader(report)(), ("unreadable", None))
 
     @unittest.skipUnless(hasattr(os, "O_PATH"), "the pinned read is the Linux path")
     def test_a_swap_after_pinning_reads_the_pinned_file_and_leaves_a_fifo_writer_blocked(self) -> None:
-        from unraid_cache_cleaner.web import viewer
+        from unraid_cache_cleaner.web import operations as viewer
 
         report = self.dir / "last-run.json"
-        report.write_text('{"n": 1}')
+        report.write_text(json.dumps(CleanupTests.REPORT))
         real_open = os.open
         swapped = []
 
@@ -642,7 +605,8 @@ class AtomicReportWriterTests(_Tmp):
         # The writer waits on the path from the start; it blocks only once the FIFO exists.
         with _fifo_writer(report, '{"n": 2}', wait_for=swapped) as writer:
             with mock.patch.object(viewer.os, "open", side_effect=open_then_swap):
-                self.assertEqual(file_report_provider(report, label="cleanup run report")(), {"n": 1})
+                status, value = RunReportReader(report)()
+            self.assertEqual((status, value["torrent_count"]), ("ok", 4))  # the pinned file
             writer.join(0.3)
             self.assertTrue(writer.is_alive(), "the waiting FIFO writer must stay blocked")
             self.assertEqual(report.read_text(), '{"n": 2}')
@@ -652,7 +616,7 @@ class AtomicReportWriterTests(_Tmp):
         os.mkfifo(fifo)
         with _fifo_writer(fifo, '{"n": 1}') as writer:
             started = __import__("time").monotonic()
-            self.assertIsNone(file_report_provider(fifo, label="cleanup run report")())
+            self.assertEqual(RunReportReader(fifo)(), ("unreadable", None))
             self.assertLess(__import__("time").monotonic() - started, 2)
             writer.join(0.3)
             self.assertTrue(writer.is_alive(), "the waiting writer must stay blocked: no reader was opened")

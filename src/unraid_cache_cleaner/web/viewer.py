@@ -4,12 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
-import os
-import stat as stat_module
-import threading
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, List, Optional
 
 from .layout import NavItems, NavState, _page, visible_nav
 from .pages.actions import render_actions_html
@@ -27,13 +24,7 @@ ReportProvider = Callable[[], Optional[dict]]
 ActionHistoryProvider = Callable[[], Optional[List[dict]]]
 
 
-def file_report_provider(
-    path: Path,
-    *,
-    label: str = "Plex duplicate report",
-    malformed: Optional[dict] = None,
-    prepare: Optional[Callable[[dict], Optional[dict]]] = None,
-) -> ReportProvider:
+def file_report_provider(path: Path) -> ReportProvider:
     """A provider that reads and parses the on-disk report at ``path``.
 
     Returns ``None`` — an empty-state signal, never an exception — when the file
@@ -46,132 +37,49 @@ def file_report_provider(
     re-parse an unchanged report (which can be large) on every request; the
     atomic writer bumps ``mtime`` on publish, so a fresh report is picked up on
     the next request.
-
-    ``prepare`` turns a JSON object into the value to serve (``None`` when it lacks the
-    expected shape), once per version under the lock, and ``malformed`` is
-    returned (a fresh copy per file version) for a file that is there but unusable, so a
-    caller can tell it from a missing one. Each version is parsed, and warned about, once:
-    one request populates the cache while concurrent ones wait for it, and a version is
-    published only if the path still names it after the read, so a slow read of a version
-    replaced meanwhile cannot displace the current one.
     """
 
-    cache: dict = {}  # {"entry": ((dev, ino, mtime, size), Optional[dict]), "read_failed": key}
-    # One reader populates the cache for a file version; concurrent requests wait and reuse
-    # it, so a bad version is parsed, and warned about, once.
-    populate = threading.Lock()
+    cache: dict = {}  # {"entry": ((mtime, size), Optional[dict])}
 
     def provide() -> Optional[dict]:
-        opened = _open_regular(path)
-        if opened is None:
-            return None
-        fd, stat = opened
         try:
-            # The file's identity too: a same-size replacement with a preserved mtime is another version.
-            key = (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
-            # The (key, value) pair is stored and read as ONE tuple assignment, so a
-            # reader that races the writer (the viewer and the action layer share this
-            # provider across threads) can never observe a new key paired with the old
-            # value — it sees either the whole old snapshot or the whole new one.
-            entry = cache.get("entry")
-            if entry is not None and entry[0] == key:
-                return entry[1]
-            with populate:
-                entry = cache.get("entry")
-                if entry is not None and entry[0] == key:
-                    return entry[1]
-                try:
-                    value, problem = _parse_report(fd)
-                except OSError as exc:
-                    # A failed read says nothing about the content: not cached, so the next
-                    # request retries, and warned about once per version, and only while that
-                    # version still occupies the path (an overtaken read stays silent).
-                    if cache.get("read_failed") != key and _still_current(path, stat):
-                        cache["read_failed"] = key
-                        LOGGER.warning("%s at %s could not be read (%s); showing it as unavailable", label, path, exc)
-                    return None
-                if value is not None and prepare is not None:
-                    value = prepare(value)
-                    problem = None if value is not None else "does not have the expected shape"
-                if value is None and malformed is not None:
-                    value = dict(malformed)
-                if not _still_current(path, stat):
-                    return value  # replaced while it was read: neither published nor warned
-                if problem:
-                    LOGGER.warning("%s at %s %s; showing it as unavailable", label, path, problem)
-                cache["entry"] = (key, value)
-                return value
-        finally:
-            os.close(fd)
+            stat = path.stat()
+            key = (stat.st_mtime_ns, stat.st_size)
+        except (FileNotFoundError, IsADirectoryError, PermissionError, OSError):
+            return None
+        # The (key, value) pair is stored and read as ONE tuple assignment, so a
+        # reader that races the writer (the viewer and the action layer share this
+        # provider across threads) can never observe a new key paired with the old
+        # value — it sees either the whole old snapshot or the whole new one.
+        entry = cache.get("entry")
+        if entry is not None and entry[0] == key:
+            return entry[1]
+
+        value = _read_report(path)
+        cache["entry"] = (key, value)
+        return value
 
     return provide
 
 
-def _still_current(path: Path, opened: os.stat_result) -> bool:
-    """Whether ``path`` still names the version that was opened and read, so a slow read of a
-    version that has since been replaced is not published over the current one."""
-
+def _read_report(path: Path) -> Optional[dict]:
     try:
-        now = os.stat(path)
-    except OSError:
-        return False
-    return (now.st_dev, now.st_ino, now.st_mtime_ns, now.st_size) == (
-        opened.st_dev, opened.st_ino, opened.st_mtime_ns, opened.st_size
-    )
-
-
-def _open_regular(path: Path) -> Optional[Tuple[int, os.stat_result]]:
-    """A read descriptor for the object at ``path`` and its stat, only when it is a regular
-    file. Only a regular file is a snapshot: opening a FIFO for reading would unblock its
-    waiting writer and take its data, and a device may never end.
-
-    On Linux the object is pinned with ``O_PATH`` (which opens no data stream), checked,
-    and the same inode reopened for reading through ``/proc/self/fd``, so the path cannot
-    be swapped for a FIFO between the check and the read. Elsewhere the path is checked
-    with ``stat`` and the opened descriptor must be that same regular file.
-    """
-
-    o_path = getattr(os, "O_PATH", None)
-    try:
-        if o_path is not None:
-            pin = os.open(path, o_path | os.O_CLOEXEC)
-            try:
-                stat = os.fstat(pin)
-                if not stat_module.S_ISREG(stat.st_mode):
-                    return None
-                return os.open(f"/proc/self/fd/{pin}", os.O_RDONLY | os.O_CLOEXEC), stat
-            finally:
-                os.close(pin)
-        before = os.stat(path)
-        if not stat_module.S_ISREG(before.st_mode):
-            return None
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
-        stat = os.fstat(fd)
-        if (stat.st_dev, stat.st_ino) != (before.st_dev, before.st_ino) or not stat_module.S_ISREG(stat.st_mode):
-            os.close(fd)
-            return None
-        return fd, stat
-    except OSError:
+        text = path.read_text(encoding="utf-8")
+    except (FileNotFoundError, IsADirectoryError, PermissionError, OSError):
         return None
-
-
-def _parse_report(fd: int) -> Tuple[Optional[dict], Optional[str]]:
-    """The report as a JSON object, or ``None`` and why it is not one (the caller decides
-    whether to warn). A read that fails raises ``OSError``: it says nothing about the content."""
-
-    try:
-        os.set_blocking(fd, True)
-        with os.fdopen(fd, "r", encoding="utf-8", closefd=False) as handle:
-            text = handle.read()
-    except UnicodeDecodeError:
-        return None, "is not valid UTF-8"
     try:
         data = json.loads(text)
-    except (json.JSONDecodeError, ValueError, RecursionError):
-        return None, "is not valid JSON"
+    except (json.JSONDecodeError, ValueError, UnicodeDecodeError):
+        LOGGER.warning(
+            "Plex duplicate report at %s is not valid JSON; showing empty state", path
+        )
+        return None
     if not isinstance(data, dict):
-        return None, "is not a JSON object"
-    return data, None
+        LOGGER.warning(
+            "Plex duplicate report at %s is not a JSON object; showing empty state", path
+        )
+        return None
+    return data
 
 
 class DuplicateReportViewer:

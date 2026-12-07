@@ -9,10 +9,15 @@ never raises into the server.
 
 from __future__ import annotations
 
+import json
 import logging
 import math
+import os
+import stat as stat_module
+import threading
 import time
-from typing import Callable, Dict, List, Optional
+from pathlib import Path
+from typing import Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs
 
 from ..extractor import DEFERRED_INCOMPLETE, EXTRACTED, FAILED, FUTURE_MTIME_MESSAGES
@@ -23,13 +28,15 @@ from .layout import NavItems
 from .pages import cleanup as cleanup_page
 from .pages import extraction as extraction_page
 from .pages import logs as logs_page
-from .viewer import ReportProvider
 
 LOGGER = logging.getLogger(__name__)
 
 #: ``() -> {"candidates", "candidate_count", "actions"}`` or ``None``; shaped to accept
 #: :class:`~unraid_cache_cleaner.state.CleanupStateReader`.
 CleanupStateProvider = Callable[[], Optional[dict]]
+
+#: ``() -> (status, report)``; shaped to accept :class:`RunReportReader`.
+RunReportProvider = Callable[[], Tuple[str, Optional[dict]]]
 
 #: ``() -> {"archives", "outputs", "outcomes"}`` or ``None``; shaped to accept
 #: :class:`~unraid_cache_cleaner.state.ExtractionLedgerReader`.
@@ -115,13 +122,122 @@ def validated_report(value: object) -> Optional[dict]:
 _OUTCOME_STATE = {DEFERRED_INCOMPLETE: "deferred", FAILED: "failed"}
 
 
+#: What the cleanup page knows about the run report file: absent, there but not readable by
+#: this process (or not a regular file), there but not a run report, or usable.
+REPORT_MISSING, REPORT_UNREADABLE, REPORT_MALFORMED, REPORT_OK = "missing", "unreadable", "malformed", "ok"
+
+
+class RunReportReader:
+    """The cleaner's ``last-run.json`` for the cleanup page (#116), as ``(status, report)``.
+
+    ``report`` is the run report validated and reduced to its fields (``validated_report``)
+    when ``status`` is ``"ok"``, else ``None``. Nothing is logged: the page and API show the
+    status, so polling cannot flood the log. Only a regular file is read, without ever
+    opening a data stream on anything else (see ``_open_regular``). A parsed version is
+    cached against its device, inode, mtime and size, parsed once even when requests arrive
+    together, and published only if the path still names it after the read. A read that
+    fails is not cached, so the next request retries it. This reader is display-only; the
+    Plex reclaim path keeps its own provider.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        self._lock = threading.Lock()
+        self._entry: Optional[tuple] = None
+
+    def __call__(self) -> Tuple[str, Optional[dict]]:
+        try:
+            opened = _open_regular(self._path)
+        except FileNotFoundError:
+            return REPORT_MISSING, None
+        except OSError:
+            return REPORT_UNREADABLE, None
+        if opened is None:
+            return REPORT_UNREADABLE, None
+        fd, st = opened
+        try:
+            key = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+            entry = self._entry
+            if entry is not None and entry[0] == key:
+                return entry[1]
+            with self._lock:
+                entry = self._entry
+                if entry is not None and entry[0] == key:
+                    return entry[1]
+                try:
+                    os.set_blocking(fd, True)
+                    with os.fdopen(fd, "r", encoding="utf-8", closefd=False) as handle:
+                        text = handle.read()
+                except UnicodeDecodeError:
+                    result: Tuple[str, Optional[dict]] = (REPORT_MALFORMED, None)
+                except OSError:
+                    return REPORT_UNREADABLE, None
+                else:
+                    try:
+                        report = validated_report(json.loads(text))
+                    except (ValueError, RecursionError):
+                        report = None
+                    result = (REPORT_OK, report) if report is not None else (REPORT_MALFORMED, None)
+                if _still_current(self._path, st):
+                    self._entry = (key, result)
+                return result
+        finally:
+            os.close(fd)
+
+
+def _still_current(path: Path, opened: os.stat_result) -> bool:
+    """Whether ``path`` still names the version that was opened and read, so a slow read of a
+    version that has since been replaced is not cached over the current one."""
+
+    try:
+        now = os.stat(path)
+    except OSError:
+        return False
+    return (now.st_dev, now.st_ino, now.st_mtime_ns, now.st_size) == (
+        opened.st_dev, opened.st_ino, opened.st_mtime_ns, opened.st_size
+    )
+
+
+def _open_regular(path: Path) -> Optional[Tuple[int, os.stat_result]]:
+    """A read descriptor for the object at ``path`` and its stat, or ``None`` when it is not a
+    regular file; an ``OSError`` (``FileNotFoundError`` when it is absent) propagates. Only a
+    regular file is a snapshot: opening a FIFO for reading would unblock its waiting writer
+    and take its data, and a device may never end.
+
+    On Linux the object is pinned with ``O_PATH`` (which opens no data stream), checked, and
+    the same inode reopened for reading through ``/proc/self/fd``, so the path cannot be
+    swapped for a FIFO between the check and the read. Elsewhere (a developer's macOS) the
+    path is checked with ``stat`` and the opened descriptor must be that same regular file.
+    """
+
+    o_path = getattr(os, "O_PATH", None)
+    if o_path is not None:
+        pin = os.open(path, o_path | os.O_CLOEXEC)
+        try:
+            st = os.fstat(pin)
+            if not stat_module.S_ISREG(st.st_mode):
+                return None
+            return os.open(f"/proc/self/fd/{pin}", os.O_RDONLY | os.O_CLOEXEC), st
+        finally:
+            os.close(pin)
+    before = os.stat(path)
+    if not stat_module.S_ISREG(before.st_mode):
+        return None
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    st = os.fstat(fd)
+    if (st.st_dev, st.st_ino) != (before.st_dev, before.st_ino) or not stat_module.S_ISREG(st.st_mode):
+        os.close(fd)
+        return None
+    return fd, st
+
+
 class OperationsViewer:
     """Builds and renders the cleanup, extraction and logs pages."""
 
     def __init__(
         self,
         *,
-        report: Optional[ReportProvider] = None,
+        report: Optional[RunReportProvider] = None,
         cleanup_state: Optional[CleanupStateProvider] = None,
         extraction_ledger: Optional[ExtractionLedgerProvider] = None,
         extraction_has_rows: Optional[Callable[[], bool]] = None,
@@ -190,10 +306,9 @@ class OperationsViewer:
 
     def cleanup_api(self) -> dict:
         now = self._clock()
-        raw = self._call(self._report, "cleanup run report")
-        # The provider serves a report already validated and reduced to its fields (once per
-        # file version, see ``validated_report``), or {} for a file that is there but unusable.
-        report = raw if isinstance(raw, dict) and raw else None
+        read = self._call(self._report, "cleanup run report")
+        status, report = read if isinstance(read, tuple) and len(read) == 2 else (REPORT_MISSING, None)
+        report = report if status == REPORT_OK and isinstance(report, dict) else None
         state = self._call(self._cleanup_state, "cleanup state")
         state = state if isinstance(state, dict) else None
         candidates = [self._candidate(row, now) for row in (state or {}).get("candidates", [])]
@@ -201,8 +316,10 @@ class OperationsViewer:
             # #116: false when either source is missing; each half is still returned on its own.
             "available": report is not None and state is not None,
             "report_available": report is not None,
-            # A report file that exists but is not a run report the service writes.
-            "report_malformed": isinstance(raw, dict) and not raw,
+            # A report file that exists but is not a run report the service writes, or that
+            # this process cannot read.
+            "report_malformed": status == REPORT_MALFORMED,
+            "report_unreadable": status == REPORT_UNREADABLE,
             "report": report,
             "state_available": state is not None,
             "now": now,

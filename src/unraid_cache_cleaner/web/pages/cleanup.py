@@ -198,7 +198,12 @@ def render_cleanup_html(payload: Optional[dict], *, nav: Optional[NavItems] = No
     payload = payload or {}
     body: List[str] = ["<h1>Cleanup</h1>"]
     report = payload.get("report")
-    if payload.get("report_malformed"):
+    if payload.get("report_unreadable"):
+        body.append(
+            '<div class="err">The last-run report exists but this web process cannot read it '
+            "(permissions, or not a regular file). The database half below is unaffected.</div>"
+        )
+    elif payload.get("report_malformed"):
         body.append(
             '<div class="err">The last-run report could not be read: it does not have the shape '
             "the service writes. The database half below is unaffected.</div>"
