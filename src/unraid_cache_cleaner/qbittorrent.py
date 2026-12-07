@@ -124,8 +124,10 @@ class QbittorrentClient(JsonHttpClient):
                 raise
             # An error body from the login endpoint (or a proxy in front of it) can echo the
             # submitted form, password included: keep the status, never the body.
+            # The mapped error already carries no response body, so its diagnosis (status,
+            # phrase, a refused redirect) is kept.
             raise QbittorrentClientError(
-                f"qBittorrent login failed: HTTP {exc.status_code} from /api/v2/auth/login",
+                f"qBittorrent login failed at /api/v2/auth/login: {exc}",
                 status_code=exc.status_code,
             ) from None
         # "Ok." is the normal success response. When this client is exempt from

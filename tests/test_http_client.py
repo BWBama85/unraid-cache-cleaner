@@ -166,6 +166,17 @@ class TaxonomyTests(unittest.TestCase):
         self.assertNotIn("tok", str(ctx.exception))
         self.assertNotIn("X-Plex-Token", str(ctx.exception))
 
+    def test_the_server_reason_phrase_and_raw_error_stay_out_of_the_traceback(self) -> None:
+        import traceback
+
+        error = urllib.error.HTTPError("http://demo/thing", 401, "token=SYNTHETIC-SECRET", {}, io.BytesIO(b""))
+        client = _client(_RecordingOpener(_raiser(error)))
+        with self.assertRaises(_DemoError) as ctx:
+            client.get_json("/thing")
+        formatted = "".join(traceback.format_exception(type(ctx.exception), ctx.exception, ctx.exception.__traceback__))
+        self.assertNotIn("SYNTHETIC-SECRET", formatted)
+        self.assertIn("HTTP 401 from Demo (Unauthorized)", str(ctx.exception))
+
     def test_url_error_maps_to_error_class_with_base_url(self) -> None:
         client = _client(_RecordingOpener(_raiser(urllib.error.URLError("refused"))))
         with self.assertRaises(_DemoError) as ctx:

@@ -749,6 +749,33 @@ class ExtractionTests(_Tmp):
         self.assertEqual(len(payload["outputs"]), 1001)
         self.assertEqual(payload["counts"]["failed"], 1)
 
+    def test_a_pre_41_ledger_still_renders_its_history_and_is_not_migrated(self) -> None:
+        import sqlite3
+
+        conn = sqlite3.connect(self.db)
+        conn.execute(
+            "CREATE TABLE extractions (archive_path TEXT PRIMARY KEY, status TEXT NOT NULL, "
+            "claimed_at REAL NOT NULL, extracted_at REAL)"
+        )
+        conn.execute("INSERT INTO extractions VALUES ('/data/old.rar', 'extracted', ?, ?)", (NOW - 100, NOW - 90))
+        conn.execute(
+            "CREATE TABLE actions (id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL, action TEXT NOT NULL, "
+            "status TEXT NOT NULL, size INTEGER NOT NULL, message TEXT NOT NULL, occurred_at REAL NOT NULL)"
+        )
+        conn.commit()
+        schema = conn.execute("SELECT sql FROM sqlite_master ORDER BY name").fetchall()
+        conn.close()
+        ops = self._ops()
+        payload = ops.extraction_api()
+        self.assertTrue(payload["available"])
+        (entry,) = payload["archives"]
+        self.assertEqual((entry["archive_path"], entry["state"], entry["size"]), ("/data/old.rar", "extracted", None))
+        self.assertTrue(ExtractionLedgerReader(self.db).has_ledger_rows())
+        self.assertIn("/data/old.rar", ops.render_extraction_html())
+        conn = sqlite3.connect(self.db)
+        self.assertEqual(conn.execute("SELECT sql FROM sqlite_master ORDER BY name").fetchall(), schema)
+        conn.close()
+
     def test_failure_message_is_escaped(self) -> None:
         self._seed()
         html = self._ops().render_extraction_html()

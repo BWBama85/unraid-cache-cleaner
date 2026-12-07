@@ -23,6 +23,7 @@ Stdlib-only and 3.9-compatible, matching the rest of the package.
 
 from __future__ import annotations
 
+import http
 import json
 import logging
 import ssl
@@ -164,10 +165,14 @@ class JsonHttpClient:
 
         The response body is never included: a service, or a proxy in front of it, can echo
         the request's credentials (a token header, a login form) in it, in any escaping, and
-        the error ends up in the logs and the web log buffer. The status and its reason
-        phrase are kept for diagnosis."""
+        the error ends up in the logs and the web log buffer. The status and its standard
+        phrase are kept for diagnosis; the phrase is looked up locally, never the server's
+        own reason text, which a proxy could fill with the same credentials."""
 
-        reason = f" ({exc.reason})" if getattr(exc, "reason", None) else ""
+        try:
+            reason = f" ({http.HTTPStatus(exc.code).phrase})"
+        except ValueError:
+            reason = ""
         return self.error_class(
             f"HTTP {exc.code} from {self.service_name}{reason}", status_code=exc.code
         )
@@ -235,6 +240,10 @@ class JsonHttpClient:
                 self._sleep(delay)
                 attempt += 1
                 continue
+            if isinstance(cause, urllib.error.HTTPError):
+                # The raw HTTPError carries the server's reason text and body: keep it out of
+                # the traceback, which the logs print. The mapped error has what is safe.
+                raise mapped from None
             raise mapped from cause
 
     def _get_json(

@@ -236,22 +236,31 @@ class ExtractionLedgerReader(_ReadOnlyStore):
         extraction is disabled). Unreadable reads as ``False``."""
 
         found = self._read(
-            lambda conn: conn.execute(
-                "SELECT EXISTS(SELECT 1 FROM extractions) OR EXISTS(SELECT 1 FROM extraction_outputs)"
+            lambda conn: conn.execute("SELECT EXISTS(SELECT 1 FROM extractions)").fetchone()[0]
+            or conn.execute(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'extraction_outputs')"
             ).fetchone()[0]
+            and conn.execute("SELECT EXISTS(SELECT 1 FROM extraction_outputs)").fetchone()[0]
         )
         return bool(found)
 
     @staticmethod
     def _query(conn: sqlite3.Connection) -> dict:
+        # A ledger from before #41 has no size/mtime fingerprint columns: read NULL for them
+        # rather than failing the whole snapshot (the reader never migrates the schema).
+        present = {row[1] for row in conn.execute("PRAGMA table_info(extractions)")}
+        size, mtime = (column if column in present else f"NULL AS {column}" for column in ("size", "mtime"))
         archives = conn.execute(
-            "SELECT archive_path, status, claimed_at, extracted_at, size, mtime FROM extractions "
+            f"SELECT archive_path, status, claimed_at, extracted_at, {size}, {mtime} FROM extractions "
             "ORDER BY COALESCE(extracted_at, claimed_at) DESC, archive_path ASC"
         ).fetchall()
+        has_outputs = conn.execute(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'extraction_outputs')"
+        ).fetchone()[0]
         outputs = conn.execute(
             "SELECT output_path, archive_path, created_at FROM extraction_outputs "
             "ORDER BY created_at DESC, output_path ASC"
-        ).fetchall()
+        ).fetchall() if has_outputs else []
         latest = (
             "SELECT id, path, status, message, size, occurred_at FROM ("
             " SELECT id, path, status, message, size, occurred_at, ROW_NUMBER() OVER ("
