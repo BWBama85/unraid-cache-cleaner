@@ -294,6 +294,16 @@ class CleanupTests(_Tmp):
                 self.assertIn("/data/x", html)
                 self.assertNotIn("Last run started", html)
 
+    def test_an_unchanged_report_is_validated_once(self) -> None:
+        from unraid_cache_cleaner.web import operations
+
+        (self.dir / "last-run.json").write_text(json.dumps(self.REPORT))
+        ops = self._ops()
+        with mock.patch.object(operations, "is_run_report", wraps=operations.is_run_report) as spy:
+            for _ in range(5):
+                self.assertTrue(ops.cleanup_api()["report_available"])
+        self.assertEqual(spy.call_count, 1)
+
     def test_only_validated_report_fields_are_forwarded(self) -> None:
         extra = json.dumps(dict(self.REPORT, extra="EXTRA")).replace('"EXTRA"', "1e400")
         (self.dir / "last-run.json").write_text(extra)
@@ -1199,6 +1209,25 @@ class LogsPageTests(unittest.TestCase):
         handler = RingBufferHandler(10, secrets=(secret,))
         handler.handle(_record("unraid_cache_cleaner.cli", logging.WARNING, "using " + secret))
         self.assertEqual(handler.snapshot()[0]["message"], "using [redacted]")
+
+    def test_a_url_shaped_token_quoted_in_an_exception_is_redacted_whole(self) -> None:
+        import http.client
+
+        token = "https://reader@tokens.example/" + "private" + "-key\n"
+        conn = http.client.HTTPConnection("127.0.0.1")
+        try:
+            conn.putrequest("GET", "/")
+            conn.putheader("X-Plex-Token", token)
+        except ValueError:
+            info = sys.exc_info()
+        conn.close()
+        handler = RingBufferHandler(10, secrets=(token,))
+        record = _record("unraid_cache_cleaner.web_rescan", logging.ERROR, "rescan failed")
+        record.exc_info = info
+        handler.handle(record)
+        (line,) = handler.snapshot()
+        self.assertNotIn("private-key", line["message"])
+        self.assertNotIn("reader", line["message"])
 
     def test_a_secret_that_is_the_at_sign_cannot_expose_url_credentials(self) -> None:
         handler = RingBufferHandler(10, secrets=("@",))

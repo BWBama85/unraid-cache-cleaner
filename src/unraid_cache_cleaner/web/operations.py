@@ -142,6 +142,7 @@ class OperationsViewer:
         self._extract_enabled = bool(extract_enabled)
         self._protect = int(extract_protect_seconds)
         self._clock = clock
+        self._report_memo: Optional[tuple] = None
 
     # -- nav predicates (must never raise) ------------------------------------ #
 
@@ -191,7 +192,14 @@ class OperationsViewer:
     def cleanup_api(self) -> dict:
         now = self._clock()
         raw = self._call(self._report, "cleanup run report")
-        report = _validated_report(raw)
+        # The provider returns the same object until the file changes, so validate (and copy)
+        # each version once, not on every poll.
+        memo = self._report_memo
+        if memo is not None and memo[0] is raw:
+            report = memo[1]
+        else:
+            report = _validated_report(raw)
+            self._report_memo = (raw, report)
         state = self._call(self._cleanup_state, "cleanup state")
         state = state if isinstance(state, dict) else None
         candidates = [self._candidate(row, now) for row in (state or {}).get("candidates", [])]

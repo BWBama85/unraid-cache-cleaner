@@ -71,11 +71,7 @@ class RingBufferHandler(logging.Handler):
             message = record.getMessage()
             if record.exc_info:
                 message += "\n" + self._formatter.formatException(record.exc_info)
-            # URL user information first: a configured secret replaced before it could remove
-            # the "@" that marks where the user information ends.
-            message = _URL_USERINFO.sub(REDACTED + "@", message)
-            for secret in self._secrets:
-                message = message.replace(secret, REDACTED)
+            message = self._redact(message)
             self._records.append(
                 {
                     "ts": record.created,
@@ -87,6 +83,34 @@ class RingBufferHandler(logging.Handler):
             )
         except Exception:  # noqa: BLE001 — logging must never raise into the caller
             self.handleError(record)
+
+    def _redact(self, message: str) -> str:
+        """Replace every configured secret and every URL's user information with
+        ``[redacted]``. All spans are found in the original text and merged before anything is
+        replaced, so one redaction can never split or hide another (a secret shaped like a URL,
+        or one that contains the "@" ending a URL's user information)."""
+
+        spans = [(m.start(), m.end() - 1) for m in _URL_USERINFO.finditer(message)]  # keep the "@"
+        for secret in self._secrets:
+            start = message.find(secret)
+            while start >= 0:
+                spans.append((start, start + len(secret)))
+                start = message.find(secret, start + 1)
+        if not spans:
+            return message
+        merged: List[List[int]] = []
+        for start, end in sorted(spans):
+            if merged and start <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], end)
+            else:
+                merged.append([start, end])
+        out, last = [], 0
+        for start, end in merged:
+            out.append(message[last:start])
+            out.append(REDACTED)
+            last = end
+        out.append(message[last:])
+        return "".join(out)
 
     def snapshot(self) -> List[dict]:
         """The retained records, oldest first, as a list copied under the handler lock."""
