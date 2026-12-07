@@ -67,18 +67,43 @@ def _is_run_report(value: object) -> bool:
             return False
         return math.isfinite(item)
 
+    def is_count(item: object) -> bool:
+        # A count or byte size: a non-negative integer in the range a file size can take.
+        return isinstance(item, int) and not isinstance(item, bool) and 0 <= item < 2**63
+
     return (
         all(is_number(value.get(key)) for key in numbers)
-        and all(isinstance(value.get(key), int) and not isinstance(value.get(key), bool) for key in counts)
+        and all(is_count(value.get(key)) for key in counts)
         and isinstance(value.get("dry_run"), bool)
         and all(isinstance(value.get(key), list) for key in lists)
         and all(isinstance(item, str) for key in ("watch_roots", "warnings", "errors") for item in value[key])
         and all(
-            isinstance(item, dict) and isinstance(item.get("path"), str) and isinstance(item.get("action"), str)
-            and isinstance(item.get("status"), str) and isinstance(item.get("size"), int)
+            isinstance(item, dict)
+            and all(isinstance(item.get(key), str) for key in ("path", "action", "status", "message"))
+            and is_count(item.get("size"))
             for item in value["actions"]
         )
     )
+
+
+#: The fields of a run report and of each of its actions: only these are forwarded, so the API
+#: never passes on a value it did not validate.
+_REPORT_FIELDS = (
+    "started_at", "finished_at", "dry_run", "watch_roots", "torrent_count", "protected_dir_count",
+    "tracked_file_count", "scanned_file_count", "orphan_candidate_count", "eligible_count", "actions",
+    "warnings", "errors",
+)
+_ACTION_FIELDS = ("path", "action", "status", "size", "message")
+
+
+def _validated_report(value: object) -> Optional[dict]:
+    """The run report reduced to its validated fields, or ``None`` when it is not one."""
+
+    if not _is_run_report(value):
+        return None
+    report = {key: value[key] for key in _REPORT_FIELDS}  # type: ignore[index]
+    report["actions"] = [{key: action[key] for key in _ACTION_FIELDS} for action in report["actions"]]
+    return report
 
 
 #: How an archive's latest recorded outcome reads when the ledger has no row for it.
@@ -161,7 +186,7 @@ class OperationsViewer:
     def cleanup_api(self) -> dict:
         now = self._clock()
         raw = self._call(self._report, "cleanup run report")
-        report = raw if _is_run_report(raw) else None
+        report = _validated_report(raw)
         if raw is not None and report is None:
             LOGGER.warning("cleanup run report does not have the shape the service writes; showing it as unreadable")
         state = self._call(self._cleanup_state, "cleanup state")

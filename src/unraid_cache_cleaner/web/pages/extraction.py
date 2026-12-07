@@ -120,9 +120,9 @@ def render_extraction_html(payload: Optional[dict], *, nav: Optional[NavItems] =
             body.append(
                 '<p class="sub">An extracted file is scheduled to stay protected from cleanup until '
                 "<code>EXTRACT_PROTECT_SECONDS</code> after it was created, so Radarr or Sonarr can "
-                "import it. The time shown is that schedule for the current ledger entry: a successful "
-                "extraction of a replacement archive at the same path drops the old entry, which ends "
-                "its files&#x27; protection earlier.</p>"
+                "import it. The time shown is that schedule for the current ledger entry. A successful "
+                "extraction of a replacement archive at the same path refreshes the protection of the "
+                "files it produces again and ends it early for the old files it does not produce.</p>"
                 "<table><thead><tr><th>File</th><th>Archive</th><th>Created (UTC)</th>"
                 "<th>Protected until (UTC)</th><th>Protection</th></tr></thead>"
                 f"<tbody>{''.join(_output_row(row) for row in outputs)}</tbody></table>"

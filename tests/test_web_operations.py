@@ -268,6 +268,10 @@ class CleanupTests(_Tmp):
         bad_reports = (
             json.dumps({"actions": 1, "watch_roots": 5}), "{}", json.dumps(dict(self.REPORT, eligible_count="1")),
             "[]", '{"started_at": 1', json.dumps(self.REPORT).replace(str(NOW - 10), "1e400"),
+            json.dumps(dict(self.REPORT, actions=[{"path": "/d/a", "action": "delete", "status": "deleted",
+                                                   "size": 1, "message": "MSG"}])).replace('"MSG"', "1e400"),
+            json.dumps(dict(self.REPORT, actions=[{"path": "/d/a", "action": "delete", "status": "deleted",
+                                                   "size": 10**400, "message": ""}])),
         )
         for bad in bad_reports:
             with self.subTest(report=bad[:40]):
@@ -285,6 +289,15 @@ class CleanupTests(_Tmp):
                 self.assertIn("could not be read", html)
                 self.assertIn("/data/x", html)
                 self.assertNotIn("Last run started", html)
+
+    def test_only_validated_report_fields_are_forwarded(self) -> None:
+        extra = json.dumps(dict(self.REPORT, extra="EXTRA")).replace('"EXTRA"', "1e400")
+        (self.dir / "last-run.json").write_text(extra)
+        with _serve(self._ops()) as base:
+            raw = _fetch(base + "/api/cleanup")[2]
+        api = json.loads(raw, parse_constant=lambda name: self.fail(f"non-standard JSON {name}"))
+        self.assertTrue(api["report_available"])
+        self.assertNotIn("extra", api["report"])
 
     def test_grace_remaining_counts_down_to_the_grace_boundary(self) -> None:
         self.store().sync_candidates({Path("/data/new"): FileRecord(Path("/data/new"), 1, NOW - 10 * MIN_AGE)}, NOW - 100)
