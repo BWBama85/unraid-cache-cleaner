@@ -23,6 +23,7 @@ Stdlib-only and 3.9-compatible, matching the rest of the package.
 
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import re
@@ -241,6 +242,13 @@ class JsonHttpClient:
             except OSError as exc:
                 mapped, cause = self._on_os_error(exc), exc
                 retryable = idempotent
+            except http.client.HTTPException as exc:
+                # A malformed response (BadStatusLine and the like) quotes the peer's bytes:
+                # only a locally written diagnosis is kept.
+                mapped = self.error_class(
+                    f"{self.service_name} at {self.base_url} sent a malformed HTTP response ({type(exc).__name__})"
+                )
+                cause, retryable = exc, idempotent
 
             if retryable and attempt < self.max_attempts:
                 delay = min(self.backoff_seconds * (2 ** (attempt - 1)), _MAX_BACKOFF_SECONDS)
@@ -257,7 +265,7 @@ class JsonHttpClient:
                 self._sleep(delay)
                 attempt += 1
                 continue
-            if isinstance(cause, urllib.error.HTTPError) or (
+            if isinstance(cause, (urllib.error.HTTPError, http.client.HTTPException)) or (
                 isinstance(cause, urllib.error.URLError) and _tunnel_status(cause) is not None
             ):
                 # The raw error carries the server's (or proxy's) reason text and body: keep it

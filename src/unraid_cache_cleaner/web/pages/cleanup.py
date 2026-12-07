@@ -145,7 +145,9 @@ def _settings(payload: dict) -> str:
         f"{_esc(_duration(payload.get('min_file_age_seconds')))} old "
         f"(<code>MIN_FILE_AGE_SECONDS</code> = {_esc(payload.get('min_file_age_seconds'))} s). A dry run only "
         "records the deletion it would make; a live run still checks each eligible file before deleting "
-        "it and can skip it or fail. A future mtime keeps a file young until that time passes. These are "
+        "it and can skip it or fail. The file-age check passes at the file&#x27;s mtime plus "
+        "<code>MIN_FILE_AGE_SECONDS</code>, so with a non-negative minimum a future mtime keeps a file "
+        "young until that time passes. These are "
         "this web process&#x27;s settings: a standalone <code>web</code> viewer must be given the "
         "cleaner&#x27;s values, or its timers will not match the cleaner&#x27;s decisions.</p>"
     )

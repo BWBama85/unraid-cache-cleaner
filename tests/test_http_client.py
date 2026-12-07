@@ -235,6 +235,17 @@ class TaxonomyTests(unittest.TestCase):
         self.assertIn("the proxy refused the tunnel (HTTP 407 Proxy Authentication Required)", str(ctx.exception))
         self.assertIn("Demo", str(ctx.exception))
 
+    def test_a_malformed_status_line_never_reaches_the_traceback(self) -> None:
+        import http.client
+        import traceback
+
+        client = _client(_RecordingOpener(_raiser(http.client.BadStatusLine("HTTP/1.1 SYNTHETIC-SECRET"))))
+        with self.assertRaises(_DemoError) as ctx:
+            client.get_json("/thing")
+        formatted = "".join(traceback.format_exception(type(ctx.exception), ctx.exception, ctx.exception.__traceback__))
+        self.assertNotIn("SYNTHETIC-SECRET", formatted)
+        self.assertIn("sent a malformed HTTP response (BadStatusLine)", str(ctx.exception))
+
     def test_url_error_maps_to_error_class_with_base_url(self) -> None:
         client = _client(_RecordingOpener(_raiser(urllib.error.URLError("refused"))))
         with self.assertRaises(_DemoError) as ctx:

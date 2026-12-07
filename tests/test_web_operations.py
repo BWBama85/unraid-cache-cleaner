@@ -199,6 +199,8 @@ class CleanupTests(_Tmp):
         later = store.get_eligible_candidates(NOW + 30, orphan_grace_seconds=GRACE, min_file_age_seconds=-60)
         self.assertIn(Path("/data/g"), [c.path for c in later])
         html = ops.render_cleanup_html()
+        self.assertIn("passes at the file&#x27;s mtime plus", html)
+        self.assertIn("MIN_FILE_AGE_SECONDS</code> = -60 s", html)
         self.assertNotIn("never eligible", html)
         self.assertIn("future mtime", html)
         import re
