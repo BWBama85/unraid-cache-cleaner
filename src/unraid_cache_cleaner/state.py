@@ -204,8 +204,11 @@ class CleanupStateReader(_ReadOnlyStore):
             "SELECT path, size, mtime, first_seen, last_seen FROM candidates "
             "ORDER BY first_seen ASC, path ASC"
         ).fetchall()
+        observed = "observed_size" if "observed_size" in {
+            row[1] for row in conn.execute("PRAGMA table_info(actions)")
+        } else "NULL AS observed_size"
         actions = conn.execute(
-            "SELECT path, action, status, size, message, occurred_at FROM actions "
+            f"SELECT path, action, status, size, message, occurred_at, {observed} FROM actions "
             "WHERE action IN ('delete', 'rmdir', 'extract') "
             "ORDER BY occurred_at DESC, id DESC LIMIT ?",
             (self._limit,),

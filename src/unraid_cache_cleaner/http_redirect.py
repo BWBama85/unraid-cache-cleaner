@@ -14,9 +14,21 @@ every client opener via :func:`build_handler`.
 
 from __future__ import annotations
 
+import http
 import urllib.parse
 import urllib.request
 from typing import Callable, Optional
+
+
+def status_text(code: int) -> str:
+    """``HTTP <code> <standard phrase>`` for an operator-visible error. The phrase is looked
+    up locally, never taken from the server, whose reason text a proxy could fill with a
+    request's credentials."""
+
+    try:
+        return f"HTTP {code} {http.HTTPStatus(code).phrase}"
+    except ValueError:
+        return f"HTTP {code}"
 
 
 class HostBoundRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -61,7 +73,7 @@ class HostBoundRedirectHandler(urllib.request.HTTPRedirectHandler):
         target_host = (target.hostname or "").lower()
         if target_host != self._allowed_host or (self._require_tls and target.scheme != "https"):
             raise self._error_factory(
-                f"{self._service_name} redirected to "
+                f"{status_text(code)}: {self._service_name} redirected to "
                 f"'{target.scheme}://{target.hostname or 'unknown'}'; refusing to follow a "
                 "cross-host or TLS-downgrading redirect so credentials stay on-box.",
                 status_code=code,

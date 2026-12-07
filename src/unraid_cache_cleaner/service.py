@@ -328,6 +328,7 @@ class CleanerService:
                     "status": action.status,
                     "size": action.size,
                     "message": action.message,
+                    "observed_size": action.observed_size,
                 }
                 for action in report.actions
             ],

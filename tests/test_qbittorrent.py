@@ -180,8 +180,7 @@ class LoginTests(unittest.TestCase):
                 client.login()
         self.assertEqual(
             str(raised.exception),
-            "qBittorrent login failed at /api/v2/auth/login (HTTP 400 Bad Request): "
-            "HTTP 400 from qBittorrent (Bad Request)",
+            "qBittorrent login failed at /api/v2/auth/login: HTTP 400 Bad Request from qBittorrent",
         )
         self.assertEqual(raised.exception.status_code, 400)
         # A refused login redirect, through the real redirect handler, keeps its diagnosis and

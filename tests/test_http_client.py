@@ -154,7 +154,7 @@ class TaxonomyTests(unittest.TestCase):
         with self.assertRaises(_DemoError) as ctx:
             client.get_json("/thing")
         self.assertEqual(ctx.exception.status_code, 500)
-        self.assertIn("HTTP 500 from Demo", str(ctx.exception))
+        self.assertIn("HTTP 500 Internal Server Error from Demo", str(ctx.exception))
 
     def test_http_error_never_carries_the_response_body(self) -> None:
         # A proxy can echo a request credential back, JSON-escaped, in its error body.
@@ -175,7 +175,7 @@ class TaxonomyTests(unittest.TestCase):
             client.get_json("/thing")
         formatted = "".join(traceback.format_exception(type(ctx.exception), ctx.exception, ctx.exception.__traceback__))
         self.assertNotIn("SYNTHETIC-SECRET", formatted)
-        self.assertIn("HTTP 401 from Demo (Unauthorized)", str(ctx.exception))
+        self.assertIn("HTTP 401 Unauthorized from Demo", str(ctx.exception))
 
     def test_a_retried_error_is_logged_without_the_server_reason_and_its_response_is_closed(self) -> None:
         first = urllib.error.HTTPError("http://demo/thing", 503, "SYNTHETIC-SECRET", {}, io.BytesIO(b"body"))
@@ -193,7 +193,7 @@ class TaxonomyTests(unittest.TestCase):
         with self.assertLogs("unraid_cache_cleaner.http_client", level="DEBUG") as logs:
             self.assertEqual(client.get_json("/thing"), {"ok": True})
         self.assertNotIn("SYNTHETIC-SECRET", "\n".join(logs.output))
-        self.assertIn("HTTP 503 from Demo", "\n".join(logs.output))
+        self.assertIn("HTTP 503 Service Unavailable from Demo", "\n".join(logs.output))
         self.assertTrue(closed_before_retry[0], "the failed response is closed before the retry")
 
     def test_the_final_error_response_is_closed(self) -> None:
@@ -202,6 +202,26 @@ class TaxonomyTests(unittest.TestCase):
         with self.assertRaises(_DemoError):
             client.get_json("/thing")
         self.assertTrue(error.fp is None or error.fp.closed)
+
+    def test_service_overrides_and_refused_redirects_show_the_standard_status(self) -> None:
+        from unraid_cache_cleaner.arr import ArrClientError, RadarrClient
+        from unraid_cache_cleaner.plex import PlexClient, PlexClientError
+
+        plex = PlexClient("http://plex:32400", "TOKEN")
+        plex._opener.add_handler(_FakeHTTPHandler(lambda req: _FakeHTTPResponse(401, "", b"no")))
+        with self.assertRaises(PlexClientError) as unauthorized:
+            plex.fetch_sections()
+        self.assertIn("HTTP 401 Unauthorized", str(unauthorized.exception))
+        self.assertIn("Re-copy X-Plex-Token", str(unauthorized.exception))
+
+        radarr = RadarrClient("http://radarr:7878", "KEY")
+        radarr._opener.add_handler(
+            _FakeHTTPHandler(lambda req: _FakeHTTPResponse(302, "Location: http://evil.example/\n"))
+        )
+        with self.assertRaises(ArrClientError) as redirected:
+            radarr._get_object("/api/v3/system/status")
+        self.assertIn("HTTP 302 Found", str(redirected.exception))
+        self.assertIn("refusing to follow", str(redirected.exception))
 
     def test_url_error_maps_to_error_class_with_base_url(self) -> None:
         client = _client(_RecordingOpener(_raiser(urllib.error.URLError("refused"))))

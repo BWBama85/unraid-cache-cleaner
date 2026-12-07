@@ -23,7 +23,6 @@ Stdlib-only and 3.9-compatible, matching the rest of the package.
 
 from __future__ import annotations
 
-import http
 import json
 import logging
 import ssl
@@ -34,7 +33,7 @@ import urllib.request
 from typing import Callable, Dict, List, Optional, Sequence, Tuple, Type
 
 from . import USER_AGENT
-from .http_redirect import build_handler
+from .http_redirect import build_handler, status_text
 
 LOGGER = logging.getLogger(__name__)
 
@@ -169,13 +168,7 @@ class JsonHttpClient:
         phrase are kept for diagnosis; the phrase is looked up locally, never the server's
         own reason text, which a proxy could fill with the same credentials."""
 
-        try:
-            reason = f" ({http.HTTPStatus(exc.code).phrase})"
-        except ValueError:
-            reason = ""
-        return self.error_class(
-            f"HTTP {exc.code} from {self.service_name}{reason}", status_code=exc.code
-        )
+        return self.error_class(f"{status_text(exc.code)} from {self.service_name}", status_code=exc.code)
 
     def _on_url_error(self, exc: urllib.error.URLError) -> Exception:
         """Map a connect-phase failure (DNS/refused/handshake) to ``error_class``."""

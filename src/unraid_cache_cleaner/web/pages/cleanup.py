@@ -84,12 +84,22 @@ def _status_tag(status: str) -> str:
     return _tag(status, {"deleted": "keep", "extracted": "keep", "failed": "bad"}.get(status, "unknown"))
 
 
+def _action_size(row: dict) -> str:
+    """An action's size: a deletion's bytes, or for an extract outcome the first volume's
+    measured size, unknown ("—") when nothing was measured (every older row)."""
+
+    if row.get("action") == "extract":
+        observed = row.get("observed_size")
+        return "—" if observed is None else _fmt_bytes(observed)
+    return _fmt_bytes(row.get("size", 0))
+
+
 def _report_action_row(row: dict) -> str:
     return (
         "<tr>"
         f'<td>{_esc(row.get("action", "?"))}</td>'
         f'<td>{_status_tag(str(row.get("status") or "?"))}</td>'
-        f'<td class="num">{_esc(_fmt_bytes(row.get("size", 0)))}</td>'
+        f'<td class="num">{_esc(_action_size(row))}</td>'
         f'<td>{_path_html(row.get("path", "?"))}</td>'
         f'<td>{_esc(row.get("message", ""))}</td>'
         "</tr>"
@@ -143,7 +153,9 @@ def _candidates(payload: dict) -> str:
         f"{_esc(_duration(payload.get('min_file_age_seconds')))} old "
         "(<code>MIN_FILE_AGE_SECONDS</code>). A dry run only records the deletion it would make; "
         "a live run still checks each eligible file before deleting it and can skip it or fail. "
-        "A future mtime keeps a file young until that time passes.</p>"
+        "A future mtime keeps a file young until that time passes. These are this web "
+        "process&#x27;s settings: a standalone <code>web</code> viewer must be given the "
+        "cleaner&#x27;s values, or its timers will not match the cleaner&#x27;s decisions.</p>"
     )
     return head + (
         "<table><thead><tr><th>Path</th><th>Size</th><th>First seen (UTC)</th><th>Grace</th>"
@@ -158,7 +170,7 @@ def _action_row(row: dict) -> str:
         f'<td class="num">{_esc(_stamp(row.get("occurred_at")))}</td>'
         f'<td>{_esc(row.get("action", "?"))}</td>'
         f'<td>{_status_tag(str(row.get("status") or "?"))}</td>'
-        f'<td class="num">{_esc(_fmt_bytes(row.get("size", 0)))}</td>'
+        f'<td class="num">{_esc(_action_size(row))}</td>'
         f'<td>{_path_html(row.get("path", "?"))}</td>'
         f'<td>{_esc(row.get("message", ""))}</td>'
         "</tr>"

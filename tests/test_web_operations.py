@@ -321,6 +321,46 @@ class CleanupTests(_Tmp):
         self.assertIn("started 2027-01-15 07:59:30", html)
         self.assertFalse(self.db.exists())
 
+    def test_extract_sizes_in_both_cleanup_tables_tell_measured_zero_from_unknown(self) -> None:
+        import re
+
+        report = dict(self.REPORT, actions=[
+            {"path": "/r/empty.rar", "action": "extract", "status": "deferred_incomplete", "size": 0,
+             "message": "integrity", "observed_size": 0},
+            {"path": "/r/gone.rar", "action": "extract", "status": "deferred_incomplete", "size": 0,
+             "message": "stat failed", "observed_size": None},
+        ])
+        (self.dir / "last-run.json").write_text(json.dumps(report))
+        self.store().record_actions(
+            [
+                ActionRecord(Path("/d/empty.rar"), "extract", "deferred_incomplete", 0, "integrity", observed_size=0),
+                ActionRecord(Path("/d/gone.rar"), "extract", "deferred_incomplete", 0, "stat failed"),
+            ],
+            NOW - 1,
+        )
+        html = self._ops().render_cleanup_html()
+        rows = {m.group(1): m.group(0) for m in re.finditer(r"<tr>(?:(?!</tr>).)*?(/[rd]/\w+\.rar)(?:(?!</tr>).)*</tr>", html)}
+        for path in ("/r/empty.rar", "/d/empty.rar"):
+            self.assertIn(">0 B<", rows[path])
+        for path in ("/r/gone.rar", "/d/gone.rar"):
+            self.assertIn(">—<", rows[path])
+
+    def test_both_pages_show_the_thresholds_this_viewer_used(self) -> None:
+        # A standalone viewer configured unlike the cleaner: the pages name the values they used.
+        store = self.store()
+        store.sync_candidates({Path("/data/x"): FileRecord(Path("/data/x"), 1, NOW - 10 * 3600)}, NOW - 8 * 3600)
+        claim = store.claim_extraction(Path("/data/a.rar"), NOW - 100, size=5, mtime=NOW - 200)
+        store.complete_extraction(Path("/data/a.rar"), [Path("/data/a/m.mkv")], NOW - 90, token=claim.token)
+        ops = OperationsViewer(
+            cleanup_state=CleanupStateReader(self.db), extraction_ledger=ExtractionLedgerReader(self.db),
+            orphan_grace_seconds=6 * 3600, min_file_age_seconds=MIN_AGE, extract_enabled=True,
+            extract_protect_seconds=7200, clock=lambda: NOW,
+        )
+        cleanup = ops.render_cleanup_html()
+        self.assertIn("orphan for 6h 0m", cleanup)
+        self.assertIn("standalone <code>web</code> viewer must be given the cleaner", cleanup)
+        self.assertIn("(7200 s, this web process", ops.render_extraction_html())
+
     def test_every_candidate_is_reachable(self) -> None:
         records = {
             Path(f"/data/c{i:04d}"): FileRecord(Path(f"/data/c{i:04d}"), 1, NOW - MIN_AGE) for i in range(1001)

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import http
 import json
 import urllib.parse
 import urllib.request
@@ -127,12 +126,8 @@ class QbittorrentClient(JsonHttpClient):
             # submitted form, password included: keep the status, never the body.
             # The mapped error already carries no response body, so its diagnosis (a refused
             # redirect, say) is kept, with the status and its standard phrase looked up locally.
-            try:
-                phrase = f" {http.HTTPStatus(exc.status_code).phrase}"
-            except ValueError:
-                phrase = ""
             raise QbittorrentClientError(
-                f"qBittorrent login failed at /api/v2/auth/login (HTTP {exc.status_code}{phrase}): {exc}",
+                f"qBittorrent login failed at /api/v2/auth/login: {exc}",
                 status_code=exc.status_code,
             ) from None
         # "Ok." is the normal success response. When this client is exempt from

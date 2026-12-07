@@ -81,6 +81,8 @@ def _is_run_report(value: object) -> bool:
             isinstance(item, dict)
             and all(isinstance(item.get(key), str) for key in ("path", "action", "status", "message"))
             and is_count(item.get("size"))
+            # Absent from reports written before it existed; None when nothing was measured.
+            and (item.get("observed_size") is None or is_count(item.get("observed_size")))
             for item in value["actions"]
         )
     )
@@ -102,7 +104,10 @@ def _validated_report(value: object) -> Optional[dict]:
     if not _is_run_report(value):
         return None
     report = {key: value[key] for key in _REPORT_FIELDS}  # type: ignore[index]
-    report["actions"] = [{key: action[key] for key in _ACTION_FIELDS} for action in report["actions"]]
+    report["actions"] = [
+        dict({key: action[key] for key in _ACTION_FIELDS}, observed_size=action.get("observed_size"))
+        for action in report["actions"]
+    ]
     return report
 
 
