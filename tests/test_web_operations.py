@@ -321,6 +321,25 @@ class CleanupTests(_Tmp):
         self.assertEqual(results, [True] * 11)
         self.assertEqual(spy.call_count, 1)
 
+    def test_a_failed_read_overtaken_by_a_replacement_stays_silent(self) -> None:
+        from unraid_cache_cleaner.web import viewer
+
+        report = self.dir / "last-run.json"
+        report.write_text(json.dumps(self.REPORT))
+        provider = file_report_provider(report, label="cleanup run report", malformed={}, prepare=validated_report)
+
+        def replace_then_fail(fd):
+            replacement = self.dir / "next.json"
+            replacement.write_text(json.dumps(dict(self.REPORT, torrent_count=9)))
+            os.replace(replacement, report)
+            raise OSError("I/O error on the old file")
+
+        with mock.patch.object(viewer.LOGGER, "warning") as warning:  # assertNoLogs is 3.10+
+            with mock.patch.object(viewer, "_parse_report", side_effect=replace_then_fail):
+                self.assertIsNone(provider())
+            self.assertEqual(provider()["torrent_count"], 9)
+        warning.assert_not_called()
+
     def test_a_failed_read_is_retried_and_warned_once(self) -> None:
         from unraid_cache_cleaner.web import viewer
 

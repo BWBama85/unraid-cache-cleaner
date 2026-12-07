@@ -84,8 +84,9 @@ def file_report_provider(
                     value, problem = _parse_report(fd)
                 except OSError as exc:
                     # A failed read says nothing about the content: not cached, so the next
-                    # request retries, and warned about once per version.
-                    if cache.get("read_failed") != key:
+                    # request retries, and warned about once per version, and only while that
+                    # version still occupies the path (an overtaken read stays silent).
+                    if cache.get("read_failed") != key and _still_current(path, stat):
                         cache["read_failed"] = key
                         LOGGER.warning("%s at %s could not be read (%s); showing it as unavailable", label, path, exc)
                     return None
