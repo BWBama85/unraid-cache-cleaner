@@ -136,7 +136,7 @@ never creating or migrating the DB, each read one transaction so related tables 
 from one WAL snapshot), so a page load is a pure SELECT that never checkpoints
 (`state._ReadOnlyStore` and its readers `WebActionHistoryReader`, `CleanupStateReader`,
 `ExtractionLedgerReader`). The history view and the cleanup page's recent actions are
-row-capped (200 by default) and the nav check is short `EXISTS` lookups (one when the ledger has rows, up to three when it is empty, so a pre-#41 schema without the outputs table also works); the candidate, archive and
+row-capped (200 by default) and the nav check is short `EXISTS` lookups: one when `extractions` has a row, two when it is empty and the outputs table is absent (a pre-#41 schema), and three when it is empty and the outputs table exists; the candidate, archive and
 output lists are not capped, and each archive's latest outcome is ranked over the whole
 `extract` action history on every request. Those two history views are LAN-readable
 by default but can be opt-in gated behind the reclaim credential with

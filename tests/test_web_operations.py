@@ -539,6 +539,27 @@ class CleanupTests(_Tmp):
         self.assertIsNone(ExtractionLedgerReader(self.db)())
         self.assertFalse(ExtractionLedgerReader(self.db).has_ledger_rows())
 
+    def test_a_failed_open_closes_its_connection(self) -> None:
+        from unraid_cache_cleaner import state
+
+        self.db.write_bytes(b"not a sqlite database" * 100)
+        opened = []
+        real_connect = state.sqlite3.connect
+
+        def tracking_connect(*args, **kwargs):
+            conn = real_connect(*args, **kwargs)
+            opened.append(conn)
+            return conn
+
+        reader = CleanupStateReader(self.db)
+        with mock.patch.object(state.sqlite3, "connect", side_effect=tracking_connect):
+            for _ in range(3):
+                self.assertIsNone(reader())
+        self.assertEqual(len(opened), 3)
+        for conn in opened:
+            with self.assertRaises(state.sqlite3.ProgrammingError):  # closed
+                conn.execute("SELECT 1")
+
     def test_report_auth_gates_page_and_api(self) -> None:
         self._seed()
         service = wa._service(wa._untracked_payload())

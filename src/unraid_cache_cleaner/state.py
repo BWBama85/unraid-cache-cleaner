@@ -141,6 +141,7 @@ class _ReadOnlyStore:
             return None
         # A path swapped for a FIFO between the check above and SQLite's open can still block
         # here: SQLite opens the database by name, to find its -wal and -shm files beside it.
+        conn: Optional[sqlite3.Connection] = None
         try:
             uri = self._db_path.absolute().as_uri() + "?mode=ro"
             conn = sqlite3.connect(
@@ -154,6 +155,8 @@ class _ReadOnlyStore:
             # identity (restoring the old one would then keep serving the other).
             conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchall()
         except (sqlite3.DatabaseError, ValueError):
+            if conn is not None:
+                conn.close()  # a corrupt file: never leave its descriptor open
             return None
         try:
             after = os.stat(self._db_path)
