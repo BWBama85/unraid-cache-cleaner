@@ -239,12 +239,17 @@ class OperationsViewer:
                 entry["state"] = _OUTCOME_STATE.get(status_source.get("status")) or str(
                     status_source.get("status") or "unknown"
                 ).replace("_", " ")
+                # Why the archive has this status: the outcome that set it, which a later dry
+                # run's observation does not replace.
+                entry["status_message"] = status_source.get("message")
+                entry["status_at"] = _number(status_source.get("occurred_at", entry["outcome_at"]))
             else:
                 entry["state"] = self._ledger_state(entry)
+                entry["status_message"] = entry["status_at"] = None
             del entry["live"]
             stamps = [t for t in (entry["extracted_at"], entry["claimed_at"], entry["outcome_at"]) if t is not None]
             entry["last_change"] = max(stamps) if stamps else None
-            for key in ("claimed_at", "extracted_at", "outcome_at", "last_change"):
+            for key in ("claimed_at", "extracted_at", "outcome_at", "status_at", "last_change"):
                 entry[key + "_iso"] = _iso(entry[key])
         return sorted(merged.values(), key=lambda e: (-(e["last_change"] or 0), e["archive_path"]))
 

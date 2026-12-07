@@ -109,8 +109,8 @@ def _candidate_row(row: dict) -> str:
         age = "reached" if not left else f"{_esc(_duration(left))} left"
         if row.get("future_mtime"):
             status += " " + _tag("future mtime", "bad")
-            if not row.get("eligible"):
-                age += f'; eligible {_esc(_stamp(row.get("eligible_at")))} at the earliest'
+            when = _esc(_stamp(row.get("eligible_at")))
+            age += f"; eligible since {when}" if row.get("eligible") else f"; eligible {when} at the earliest"
     grace_left = row.get("grace_remaining_seconds") or 0
     grace = "passed" if not grace_left else f"{_esc(_duration(grace_left))} left"
     return (

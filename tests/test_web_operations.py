@@ -169,7 +169,11 @@ class CleanupTests(_Tmp):
         html = ops.render_cleanup_html()
         self.assertNotIn("never eligible", html)
         self.assertIn("future mtime", html)
-        self.assertIn("eligible 2027-01-15 08:00:30", html)  # /data/g's real eligibility time
+        import re
+
+        rows_html = {m.group(1): m.group(0) for m in re.finditer(r"<tr><td>.*?(/data/[fg]).*?</tr>", html)}
+        self.assertIn("eligible 2027-01-15 08:00:30", rows_html["/data/g"])  # its real eligibility time
+        self.assertIn("eligible since 2027-01-15 08:00:00", rows_html["/data/f"])
         self.assertIn("at least -1m 0s old", html)
 
     def test_grace_and_age_thresholds_match_the_deletion_query(self) -> None:
@@ -329,6 +333,32 @@ class AtomicReportWriterTests(_Tmp):
 
         with mock.patch.object(viewer.os, "open", side_effect=swap_then_open):
             self.assertIsNone(file_report_provider(report, label="cleanup run report")())
+
+    @unittest.skipUnless(hasattr(os, "O_PATH"), "the pinned read is the Linux path")
+    def test_a_swap_after_pinning_reads_the_pinned_file_and_leaves_a_fifo_writer_blocked(self) -> None:
+        from unraid_cache_cleaner.web import viewer
+
+        report = self.dir / "last-run.json"
+        report.write_text('{"n": 1}')
+        real_open = os.open
+        writer = []
+
+        def open_then_swap(path, flags, *args, **kwargs):
+            fd = real_open(path, flags, *args, **kwargs)
+            if flags & os.O_PATH and not writer:
+                # Replace the report with a FIFO that has a waiting writer, after it was pinned.
+                report.unlink()
+                os.mkfifo(report)
+                writer.append(threading.Thread(target=lambda: report.write_text('{"n": 2}')))
+                writer[0].start()
+            return fd
+
+        with mock.patch.object(viewer.os, "open", side_effect=open_then_swap):
+            self.assertEqual(file_report_provider(report, label="cleanup run report")(), {"n": 1})
+        writer[0].join(0.3)
+        self.assertTrue(writer[0].is_alive(), "the waiting FIFO writer must stay blocked")
+        self.assertEqual(report.read_text(), '{"n": 2}')
+        writer[0].join(5)
 
     def test_the_report_reader_skips_a_fifo_without_blocking_or_reading_it(self) -> None:
         fifo = self.dir / "last-run.json"
@@ -539,10 +569,13 @@ class ExtractionTests(_Tmp):
         store.complete_extraction(Path("/data/re.rar"), [], NOW - 90, token=claim.token)
         store.record_actions([ActionRecord(Path("/data/re.rar"), "extract", "deferred_incomplete", 60, "settling")], NOW - 50)
         store.record_actions([ActionRecord(Path("/data/re.rar"), "extract", "would_extract", 60, "dry-run")], NOW - 1)
-        payload = self._ops().extraction_api()
+        ops = self._ops()
+        payload = ops.extraction_api()
         (entry,) = payload["archives"]
         self.assertEqual((entry["state"], entry["size"], entry["outcome"]), ("deferred", 60, "would_extract"))
+        self.assertEqual((entry["status_message"], entry["status_at"]), ("settling", NOW - 50))
         self.assertEqual(payload["counts"], {"extracted": 0, "deferred": 1, "failed": 0})
+        self.assertIn("since 2027-01-15 07:59:10 UTC: settling", ops.render_extraction_html())
 
     def test_a_newer_same_size_outcome_keeps_the_extracted_state(self) -> None:
         store = self.store()

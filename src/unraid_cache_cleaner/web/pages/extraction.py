@@ -25,6 +25,12 @@ def _archive_row(row: dict) -> str:
     tags = _tag(state, _STATE_CSS.get(state, "unknown"))
     if row.get("future_mtime"):
         tags += " " + _tag("future mtime", "bad")
+    if row.get("status_at") is not None and row.get("status_at") != row.get("outcome_at"):
+        # The status was set by an earlier outcome than the latest one shown: give its reason.
+        reason = f'since {_esc(_stamp(row.get("status_at")))}'
+        if row.get("status_message"):
+            reason += f': {_esc(row.get("status_message"))}'
+        tags += f'<br><span class="sub">{reason}</span>'
     size = row.get("size")
     outcome = row.get("outcome")
     detail = ""

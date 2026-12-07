@@ -86,6 +86,18 @@ PROTECTED = re.compile(r"(?:\.claude/(?:settings(?:\.local)?\.json|scripts/no-de
 # its path are text), and rsync to host:path or rsync://, matched on the text as written.
 CLIENT = re.compile(r"(?<![\w.-])(?:[\w.~/-]*/)?(?:ssh|scp|sftp)(?![\w./-])")
 URL_LITERAL = re.compile(r"(?<![\w.+-])[A-Za-z][\w+.-]*://[^\s;&|()<>'\"`]*")
+# Inside quotes a URL runs to the closing quote: single quotes expand nothing, and in double quotes
+# it stops at $ or a backtick, where a substitution could start a real command.
+QUOTED_URL = re.compile(r"'[^']*'|\"[^\"]*\"")
+URL_IN_SINGLE = re.compile(r"[A-Za-z][\w+.-]*://[^\s']*")
+URL_IN_DOUBLE = re.compile(r"[A-Za-z][\w+.-]*://[^\s\"$`]*")
+
+
+def blank_urls(text: str) -> str:
+    def quoted(m: re.Match) -> str:
+        part = m.group(0)
+        return (URL_IN_SINGLE if part[0] == "'" else URL_IN_DOUBLE).sub(" ", part)
+    return URL_LITERAL.sub(" ", QUOTED_URL.sub(quoted, text))
 RSYNC = re.compile(r"\brsync\b[^\n;|&]*\s['\"]?(?:\[[0-9A-Fa-f:.%]+\]|[\w.@-]+):|\brsync://")
 REMOTE_RULES = (
     ("delete command", re.compile(DELETE_WORD + r"|(?<![\w.-])truncate(?![\w.-])")),
@@ -704,16 +716,24 @@ def ansi_c_value(body: str) -> str:
         return body
 
 
+def variants_of(text: str) -> list[str]:
+    """The text as written and with empty, ANSI-C and all quoting removed."""
+    unquoted = re.sub(r"\$(?:''|\"\")", "", text)
+    ansi = re.sub(r"\$'((?:[^'\\]|\\.)*)'", lambda m: ansi_c_value(m.group(1)), unquoted)
+    return [text, unquoted, ansi, re.sub(r"[\"'\\]", "", ansi)]
+
+
 def reaches_remote(text: str) -> bool:
+    """A client by name or path, looked for after URL literals are blanked with their quoting
+    intact (then in every quoting variant), or rsync to a host, in every variant of the text."""
     text = re.sub(r"\\\r?\n", " ", text)
-    return bool(CLIENT.search(URL_LITERAL.sub(" ", text)) or RSYNC.search(text))
+    return any(CLIENT.search(v) for v in variants_of(blank_urls(text))) or \
+        any(RSYNC.search(v) for v in variants_of(text))
 
 
 def remote_problems(text: str) -> list[str]:
-    unquoted = re.sub(r"\$(?:''|\"\")", "", text)
-    ansi = re.sub(r"\$'((?:[^'\\]|\\.)*)'", lambda m: ansi_c_value(m.group(1)), unquoted)
-    variants = [text, unquoted, ansi, re.sub(r"[\"'\\]", "", ansi)]
-    if not any(reaches_remote(v) for v in variants):
+    variants = variants_of(text)
+    if not reaches_remote(text):
         return []
     problems = []
     for label, pattern in REMOTE_RULES:

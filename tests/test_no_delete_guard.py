@@ -347,12 +347,18 @@ class GuardDecisionTests(unittest.TestCase):
             "git remote set-url origin ssh://git@github.com/o/r.git; printf x > /tmp/u.txt",
             "echo 'ssh://git.example/tools/ssh' > /tmp/u.txt",
             "echo https://ssh.example/scp/sftp > /tmp/u.txt",
+            "echo 'ssh://git.example/repo?ref=main&tool=ssh' > /tmp/u.txt",
+            "echo \"ssh://git.example/repo?a=1;b=ssh\" > /tmp/u.txt",
         ):
             with self.subTest(command=command):
                 self.assertEqual(decide(command), "allow")
         # The client by name or by path still reaches the host, with or without a URL beside it.
         for command in (
             "ssh ssh://%s 'rm -rf /mnt/user/x'" % HOST,
+            # A client after an unquoted separator, or in a substitution inside double quotes,
+            # is a command, not part of the URL before it.
+            "echo ssh://git.example/r&ssh %s 'rm -rf /mnt/user/x'" % HOST,
+            "echo \"ssh://git.example/$(ssh %s 'rm -rf /mnt/user/x')\"" % HOST,
             "sftp://x; ssh %s 'rm -f /mnt/x'" % HOST,
             "ssh %s 'mv /mnt/user/a /mnt/user/b'" % HOST,
             "/tmp/claude/ssh: %s 'mv /mnt/user/a /mnt/user/b'" % HOST,
