@@ -356,6 +356,7 @@ class GuardDecisionTests(unittest.TestCase):
             "/tmp/claude/ssh: %s 'mv /mnt/user/a /mnt/user/b'" % HOST,
             "/tmp/claude/ssh: %s 'printf x > /mnt/user/f'" % HOST,
             "rsync -a %s:/mnt/user/x /tmp/x; printf x > /tmp/y" % HOST,
+            "rsync -a --delete /tmp/x/ nas.local://mnt/user/x",
         ):
             with self.subTest(command=command):
                 self.assertEqual(decide(command), "deny")

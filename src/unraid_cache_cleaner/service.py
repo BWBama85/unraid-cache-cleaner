@@ -333,13 +333,7 @@ class CleanerService:
             "warnings": report.warnings,
             "errors": report.errors,
         }
-        # Same permissions and symlink handling as the plain write this replaced.
-        atomic_write_text(
-            self.config.report_path,
-            json.dumps(payload, indent=2, sort_keys=True),
-            first_mode=None,
-            follow_symlinks=True,
-        )
+        atomic_write_text(self.config.report_path, json.dumps(payload, indent=2, sort_keys=True))
 
     def log_report(self, report: RunReport) -> None:
         """Emit a compact run summary.

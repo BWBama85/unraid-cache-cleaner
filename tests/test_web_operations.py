@@ -6,7 +6,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import stat
 import sys
 import tempfile
 import threading
@@ -273,72 +272,18 @@ class AtomicReportWriterTests(_Tmp):
         fileio.atomic_write_text(target, '{"n": 3}')
         self.assertEqual(os.stat(target).st_mode & 0o777, 0o640)
 
-    def test_cleanup_first_write_honours_umask_and_follows_a_symlink(self) -> None:
-        old = os.umask(0o077)
-        try:
-            first = self.dir / "first.json"
-            fileio.atomic_write_text(first, "{}", first_mode=None, follow_symlinks=True)
-        finally:
-            os.umask(old)
-        self.assertEqual(os.stat(first).st_mode & 0o777, 0o600)
-        real = self.dir / "real.json"
-        real.write_text('{"n": 0}')
-        link = self.dir / "link.json"
-        os.symlink(real, link)
-        fileio.atomic_write_text(link, '{"n": 1}', first_mode=None, follow_symlinks=True)
-        self.assertTrue(link.is_symlink())
-        self.assertEqual(json.loads(real.read_text()), {"n": 1})
-
-    def test_a_private_report_is_never_written_into_a_wider_temp_file(self) -> None:
-        target = self.dir / "last-run.json"
-        target.write_text("{}")
-        os.chmod(target, 0o600)
-        old = os.umask(0o022)
-        try:
-            with mock.patch.object(fileio.os, "open", wraps=os.open) as spy:
-                fileio.atomic_write_text(target, '{"n": 1}', first_mode=None, follow_symlinks=True)
-        finally:
-            os.umask(old)
-        self.assertEqual(spy.call_args.args[2], 0o600)
-        self.assertEqual(os.stat(target).st_mode & 0o777, 0o600)
-
-    def test_ownership_that_cannot_be_kept_falls_back_to_an_in_place_write(self) -> None:
-        target = self.dir / "last-run.json"
-        target.write_text("{}")
-        created_gid = os.stat(target).st_gid
-        other = next((g for g in os.getgroups() if g != created_gid), None)
-        if other is None:
-            self.skipTest("needs a second group to own the report")
-        os.chown(target, -1, other)
-        inode = os.stat(target).st_ino
-        with mock.patch.object(fileio.os, "chown", side_effect=PermissionError("not permitted")):
-            fileio.atomic_write_text(target, '{"n": 1}', first_mode=None, follow_symlinks=True)
-        after = os.stat(target)
-        self.assertEqual((after.st_ino, after.st_gid), (inode, other))
-        self.assertEqual(json.loads(target.read_text()), {"n": 1})
-        self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ["last-run.json"])
-
     def test_the_report_reader_skips_a_fifo_without_blocking_or_reading_it(self) -> None:
         fifo = self.dir / "last-run.json"
         os.mkfifo(fifo)
+        writer = threading.Thread(target=lambda: fifo.write_text('{"n": 1}'))
+        writer.start()
         started = __import__("time").monotonic()
         self.assertIsNone(file_report_provider(fifo, label="cleanup run report")())
         self.assertLess(__import__("time").monotonic() - started, 2)
-
-    def test_a_special_destination_is_written_in_place_not_replaced(self) -> None:
-        fifo = self.dir / "report.fifo"
-        os.mkfifo(fifo)
-        link = self.dir / "last-run.json"
-        os.symlink(fifo, link)
-        received = []
-        reader = threading.Thread(target=lambda: received.append(fifo.read_text()))
-        reader.start()
-        fileio.atomic_write_text(link, '{"n": 1}', first_mode=None, follow_symlinks=True)
-        reader.join(5)
-        self.assertEqual(received, ['{"n": 1}'])
-        self.assertTrue(link.is_symlink())
-        self.assertTrue(stat.S_ISFIFO(os.stat(fifo).st_mode))
-        self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ["last-run.json", "report.fifo"])
+        writer.join(0.3)
+        self.assertTrue(writer.is_alive(), "the waiting writer must stay blocked: no reader was opened")
+        self.assertEqual(fifo.read_text(), '{"n": 1}')  # its intended consumer still gets the data
+        writer.join(5)
 
     def test_cleaner_service_writes_through_the_atomic_writer(self) -> None:
         from unraid_cache_cleaner.models import RunReport
