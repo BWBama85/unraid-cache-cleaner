@@ -160,11 +160,16 @@ class JsonHttpClient:
 
     def _on_http_error(self, exc: urllib.error.HTTPError) -> Exception:
         """Map a non-2xx response to ``error_class``. Carries ``status_code`` so
-        callers can branch (e.g. Plex skips a 404 section)."""
+        callers can branch (e.g. Plex skips a 404 section).
 
-        body = exc.read().decode("utf-8", errors="replace")
+        The response body is never included: a service, or a proxy in front of it, can echo
+        the request's credentials (a token header, a login form) in it, in any escaping, and
+        the error ends up in the logs and the web log buffer. The status and its reason
+        phrase are kept for diagnosis."""
+
+        reason = f" ({exc.reason})" if getattr(exc, "reason", None) else ""
         return self.error_class(
-            f"HTTP {exc.code} from {self.service_name}: {body}", status_code=exc.code
+            f"HTTP {exc.code} from {self.service_name}{reason}", status_code=exc.code
         )
 
     def _on_url_error(self, exc: urllib.error.URLError) -> Exception:

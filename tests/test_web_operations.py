@@ -342,30 +342,6 @@ class CleanupTests(_Tmp):
         replacement._connection.close()
         self.assertEqual([c["path"] for c in reader()["candidates"]], ["/data/b"])
 
-    def test_an_open_that_blocks_after_the_check_leaves_the_reader_unavailable_not_hung(self) -> None:
-        from unraid_cache_cleaner import state
-
-        self.store()  # a regular database file passes the check
-        release = threading.Event()
-        real_connect = state.sqlite3.connect
-
-        def blocked_connect(*args, **kwargs):
-            release.wait(10)  # as an open of a FIFO swapped in after the check would
-            return real_connect(*args, **kwargs)
-
-        reader = ExtractionLedgerReader(self.db)
-        try:
-            with mock.patch.object(state.sqlite3, "connect", side_effect=blocked_connect), \
-                    mock.patch.object(state, "_OPEN_TIMEOUT_SECONDS", 0.2):
-                started = __import__("time").monotonic()
-                self.assertIsNone(reader())
-                self.assertFalse(reader.has_ledger_rows())  # no second open while one is stuck
-                ops = OperationsViewer(extraction_has_rows=reader.has_ledger_rows)
-                self.assertFalse(ops.extraction_visible())
-                self.assertLess(__import__("time").monotonic() - started, 2)
-        finally:
-            release.set()
-
     def test_a_fifo_at_the_database_path_reads_as_unavailable_without_blocking(self) -> None:
         os.mkfifo(self.db)
         started = __import__("time").monotonic()

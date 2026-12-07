@@ -156,6 +156,16 @@ class TaxonomyTests(unittest.TestCase):
         self.assertEqual(ctx.exception.status_code, 500)
         self.assertIn("HTTP 500 from Demo", str(ctx.exception))
 
+    def test_http_error_never_carries_the_response_body(self) -> None:
+        # A proxy can echo a request credential back, JSON-escaped, in its error body.
+        echoed = json.dumps({"error": "bad header", "X-Plex-Token": 'tok"en'}).encode("utf-8")
+        client = _client(_RecordingOpener(_raiser(_http_error(400, echoed))))
+        with self.assertRaises(_DemoError) as ctx:
+            client.get_json("/thing")
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertNotIn("tok", str(ctx.exception))
+        self.assertNotIn("X-Plex-Token", str(ctx.exception))
+
     def test_url_error_maps_to_error_class_with_base_url(self) -> None:
         client = _client(_RecordingOpener(_raiser(urllib.error.URLError("refused"))))
         with self.assertRaises(_DemoError) as ctx:
