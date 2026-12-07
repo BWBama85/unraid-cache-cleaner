@@ -69,6 +69,38 @@ def _serve(operations, **kwargs):
         server.shutdown()
 
 
+@contextmanager
+def _fifo_writer(fifo: Path, data: str, wait_for=None):
+    """A daemon thread writing ``data`` into ``fifo``, which blocks until a reader opens it.
+    ``wait_for`` (a list) delays the open until something is appended to it. On exit a
+    still-blocked writer is released by opening the FIFO for reading, so a failed assertion
+    can never leave the suite hanging."""
+
+    attempted = threading.Event()
+
+    def write() -> None:
+        while wait_for is not None and not wait_for:
+            __import__("time").sleep(0.01)
+        attempted.set()
+        fifo.write_text(data)
+
+    writer = threading.Thread(target=write, daemon=True)
+    writer.start()
+    try:
+        if wait_for is None:
+            attempted.wait(5)
+        yield writer
+    finally:
+        if writer.is_alive():
+            try:
+                fd = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+                writer.join(2)
+                os.close(fd)
+            except OSError:
+                pass
+        writer.join(2)
+
+
 class _Tmp(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -341,37 +373,47 @@ class AtomicReportWriterTests(_Tmp):
         report = self.dir / "last-run.json"
         report.write_text('{"n": 1}')
         real_open = os.open
-        writer = []
+        swapped = []
 
         def open_then_swap(path, flags, *args, **kwargs):
             fd = real_open(path, flags, *args, **kwargs)
-            if flags & os.O_PATH and not writer:
-                # Replace the report with a FIFO that has a waiting writer, after it was pinned.
+            if flags & os.O_PATH and not swapped:
+                # Replace the report with a FIFO, after it was pinned.
                 report.unlink()
                 os.mkfifo(report)
-                writer.append(threading.Thread(target=lambda: report.write_text('{"n": 2}')))
-                writer[0].start()
+                swapped.append(True)
             return fd
 
-        with mock.patch.object(viewer.os, "open", side_effect=open_then_swap):
-            self.assertEqual(file_report_provider(report, label="cleanup run report")(), {"n": 1})
-        writer[0].join(0.3)
-        self.assertTrue(writer[0].is_alive(), "the waiting FIFO writer must stay blocked")
-        self.assertEqual(report.read_text(), '{"n": 2}')
-        writer[0].join(5)
+        # The writer waits on the path from the start; it blocks only once the FIFO exists.
+        with _fifo_writer(report, '{"n": 2}', wait_for=swapped) as writer:
+            with mock.patch.object(viewer.os, "open", side_effect=open_then_swap):
+                self.assertEqual(file_report_provider(report, label="cleanup run report")(), {"n": 1})
+            writer.join(0.3)
+            self.assertTrue(writer.is_alive(), "the waiting FIFO writer must stay blocked")
+            self.assertEqual(report.read_text(), '{"n": 2}')
 
     def test_the_report_reader_skips_a_fifo_without_blocking_or_reading_it(self) -> None:
         fifo = self.dir / "last-run.json"
         os.mkfifo(fifo)
-        writer = threading.Thread(target=lambda: fifo.write_text('{"n": 1}'))
-        writer.start()
-        started = __import__("time").monotonic()
-        self.assertIsNone(file_report_provider(fifo, label="cleanup run report")())
-        self.assertLess(__import__("time").monotonic() - started, 2)
-        writer.join(0.3)
-        self.assertTrue(writer.is_alive(), "the waiting writer must stay blocked: no reader was opened")
-        self.assertEqual(fifo.read_text(), '{"n": 1}')  # its intended consumer still gets the data
-        writer.join(5)
+        with _fifo_writer(fifo, '{"n": 1}') as writer:
+            started = __import__("time").monotonic()
+            self.assertIsNone(file_report_provider(fifo, label="cleanup run report")())
+            self.assertLess(__import__("time").monotonic() - started, 2)
+            writer.join(0.3)
+            self.assertTrue(writer.is_alive(), "the waiting writer must stay blocked: no reader was opened")
+            self.assertEqual(fifo.read_text(), '{"n": 1}')  # its intended consumer still gets the data
+
+    def test_a_malformed_target_with_a_bad_host_still_gets_the_host_refusal(self) -> None:
+        import socket
+
+        with _serve(OperationsViewer(), allowed_hosts=("good.example",)) as base:
+            port = int(base.rsplit(":", 1)[1])
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+                sock.sendall(b"GET http://[::1/logs?level=x HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n")
+                reply = b""
+                while chunk := sock.recv(4096):
+                    reply += chunk
+        self.assertTrue(reply.startswith(b"HTTP/1.0 403") or reply.startswith(b"HTTP/1.1 403"), reply[:60])
 
     def test_cleaner_service_writes_through_the_atomic_writer(self) -> None:
         from unraid_cache_cleaner.models import RunReport
@@ -576,6 +618,20 @@ class ExtractionTests(_Tmp):
         self.assertEqual((entry["status_message"], entry["status_at"]), ("settling", NOW - 50))
         self.assertEqual(payload["counts"], {"extracted": 0, "deferred": 1, "failed": 0})
         self.assertIn("since 2027-01-15 07:59:10 UTC: settling", ops.render_extraction_html())
+
+    def test_the_status_reason_shows_when_a_dry_run_shares_its_timestamp(self) -> None:
+        store = self.store()
+        store.record_actions(
+            [
+                ActionRecord(Path("/data/x.rar"), "extract", "failed", 9, "crc error"),
+                ActionRecord(Path("/data/x.rar"), "extract", "would_extract", 9, "dry-run"),
+            ],
+            NOW - 5,
+        )
+        ops = self._ops()
+        (entry,) = ops.extraction_api()["archives"]
+        self.assertEqual((entry["state"], entry["status_message"], entry["outcome"]), ("failed", "crc error", "would_extract"))
+        self.assertIn(": crc error</span>", ops.render_extraction_html())
 
     def test_a_newer_same_size_outcome_keeps_the_extracted_state(self) -> None:
         store = self.store()

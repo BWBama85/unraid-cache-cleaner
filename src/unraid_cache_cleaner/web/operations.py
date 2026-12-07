@@ -218,7 +218,7 @@ class OperationsViewer:
             entry = merged.setdefault(path, dict(blank, archive_path=path))
             entry.update(
                 outcome=row.get("status"), outcome_message=row.get("message"),
-                outcome_at=_number(row.get("occurred_at")),
+                outcome_at=_number(row.get("occurred_at")), outcome_id=row.get("id"),
                 # The size observed with the outcome; 0 is an older row that recorded none.
                 outcome_size=row.get("size") or None,
             )
@@ -243,9 +243,10 @@ class OperationsViewer:
                 # run's observation does not replace.
                 entry["status_message"] = status_source.get("message")
                 entry["status_at"] = _number(status_source.get("occurred_at", entry["outcome_at"]))
+                entry["status_id"] = status_source.get("id", entry.get("outcome_id"))
             else:
                 entry["state"] = self._ledger_state(entry)
-                entry["status_message"] = entry["status_at"] = None
+                entry["status_message"] = entry["status_at"] = entry["status_id"] = None
             del entry["live"]
             stamps = [t for t in (entry["extracted_at"], entry["claimed_at"], entry["outcome_at"]) if t is not None]
             entry["last_change"] = max(stamps) if stamps else None

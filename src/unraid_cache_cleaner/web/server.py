@@ -439,7 +439,12 @@ class _Handler(BaseHTTPRequestHandler):
         )
         self._csp_connect_self = False
         self._csp_form_self = False
-        self._query = urlparse(self.path).query
+        # Read here so a GET route can use it, but never allowed to fail: a malformed target
+        # must still reach the Host gate and the path handling exactly as before.
+        try:
+            self._query = urlparse(self.path).query
+        except ValueError:
+            self._query = ""
 
     def _rescan_script_nonce(self, status: RescanStatus) -> Optional[str]:
         """Wire the opt-in JS live-poll (#90) into a rescan status response.
