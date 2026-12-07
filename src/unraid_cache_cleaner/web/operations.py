@@ -216,9 +216,10 @@ class OperationsViewer:
                 outcome=row.get("status"), outcome_message=row.get("message"),
                 outcome_at=_number(row.get("occurred_at")),
             )
-            if row.get("message") == FUTURE_MTIME_MESSAGE:
-                entry["future_mtime"] = True
         for entry in merged.values():
+            entry["outcome_current"] = self._outcome_is_current(entry)
+            if entry["outcome_current"] and entry["outcome_message"] == FUTURE_MTIME_MESSAGE:
+                entry["future_mtime"] = True
             entry["state"] = self._archive_state(entry)
             stamps = [t for t in (entry["extracted_at"], entry["claimed_at"], entry["outcome_at"]) if t is not None]
             entry["last_change"] = max(stamps) if stamps else None
@@ -227,7 +228,21 @@ class OperationsViewer:
         return sorted(merged.values(), key=lambda e: (-(e["last_change"] or 0), e["archive_path"]))
 
     @staticmethod
+    def _outcome_is_current(entry: dict) -> bool:
+        """A deferral or failure recorded after the ledger row's last stamp describes the
+        archive now (a new download reusing an extracted path); otherwise the ledger does."""
+
+        if entry.get("outcome") not in _OUTCOME_STATE:
+            return False
+        stamps = [t for t in (entry["extracted_at"], entry["claimed_at"]) if t is not None]
+        if entry["ledger_status"] is None or not stamps:
+            return True
+        return entry["outcome_at"] is not None and entry["outcome_at"] > max(stamps)
+
+    @staticmethod
     def _archive_state(entry: dict) -> str:
+        if entry["outcome_current"]:
+            return _OUTCOME_STATE[entry["outcome"]]
         if entry["ledger_status"] == EXTRACTED:
             return EXTRACTED
         if entry["ledger_status"] == "claimed":

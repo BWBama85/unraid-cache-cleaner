@@ -26,13 +26,21 @@ def _archive_row(row: dict) -> str:
     if row.get("future_mtime"):
         tags += " " + _tag("future mtime", "bad")
     size = row.get("size")
+    outcome = row.get("outcome")
+    detail = ""
+    if outcome:
+        # The latest recorded outcome, labelled with its time: it may predate the ledger row.
+        detail = f'{_esc(str(outcome).replace("_", " "))} at {_esc(_stamp(row.get("outcome_at")))}'
+        if row.get("outcome_message"):
+            detail += f': {_esc(row.get("outcome_message"))}'
     return (
         "<tr>"
         f'<td>{_path_html(row.get("archive_path", "?"))}</td>'
         f"<td>{tags}</td>"
-        f'<td class="num">{_esc(_stamp(row.get("last_change")))}</td>'
+        f'<td class="num">{_esc(_stamp(row.get("claimed_at")))}</td>'
+        f'<td class="num">{_esc(_stamp(row.get("extracted_at")))}</td>'
         f'<td class="num">{_esc(_fmt_bytes(size) if size is not None else "—")}</td>'
-        f'<td>{_esc(row.get("outcome_message") or "")}</td>'
+        f"<td>{detail}</td>"
         "</tr>"
     )
 
@@ -86,10 +94,12 @@ def render_extraction_html(payload: Optional[dict], *, nav: Optional[NavItems] =
         if archives:
             body.append(
                 '<p class="sub">Newest first. The status is the ledger&#x27;s for claimed and extracted '
-                "archives, otherwise the latest outcome the service recorded (deferrals and failures "
-                "leave no ledger row). The one-shot <code>extract</code> command records no outcome.</p>"
-                "<table><thead><tr><th>Archive</th><th>Status</th><th>Last change (UTC)</th>"
-                "<th>Size</th><th>Detail</th></tr></thead>"
+                "archives unless the service recorded a deferral or failure after it (deferrals and "
+                "failures leave no ledger row). The last column is the latest outcome the service "
+                "recorded, with its time. The one-shot <code>extract</code> command records no "
+                "outcome.</p>"
+                "<table><thead><tr><th>Archive</th><th>Status</th><th>Claimed (UTC)</th>"
+                "<th>Extracted (UTC)</th><th>Size</th><th>Latest recorded outcome</th></tr></thead>"
                 f"<tbody>{''.join(_archive_row(row) for row in archives)}</tbody></table>"
             )
         else:

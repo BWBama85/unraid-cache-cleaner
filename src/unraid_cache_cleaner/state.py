@@ -10,7 +10,6 @@ import time
 from pathlib import Path
 from typing import Callable, Optional, Sequence, TypeVar
 
-from .extractor import SKIPPED_PRESENT
 from .models import (
     CLAIM_BUSY,
     CLAIM_DONE,
@@ -79,14 +78,9 @@ _HASH_CACHE_BUSY_TIMEOUT_SECONDS = 5.0
 _HASH_CACHE_MAX_ROWS = 500_000
 
 
-#: Row caps for the read-only web pages (#116, #117): a page load never pulls an
-#: unbounded table into memory.
+#: Cap on the cleanup page's recent-actions list (#116). The candidate, archive and
+#: output lists are never capped: each is bounded by what is on disk now.
 _WEB_ROW_MAX = 1000
-
-#: How many recent ``extract`` action rows the extraction page scans to find each
-#: archive's latest recorded outcome. The service records one row per archive per
-#: cycle, so this covers every live archive many cycles back.
-_EXTRACT_OUTCOME_SCAN = 5000
 
 
 class _ReadOnlyStore:
@@ -173,9 +167,9 @@ class CleanupStateReader(_ReadOnlyStore):
     """The cleanup page's view of the store (#116): the live orphan candidates and the
     recent cleaner/extractor actions, read in one snapshot.
 
-    Returns ``{"candidates", "candidate_count", "actions"}`` or ``None``. Actions
-    exclude the web layer's ``web-reclaim:*`` rows and the per-cycle
-    ``extract``/``skipped_present`` repeats, which say nothing new.
+    Returns ``{"candidates", "candidate_count", "actions"}`` or ``None``: every
+    candidate, and the most recent ``delete``, ``rmdir`` and ``extract`` actions (never
+    the web layer's ``web-reclaim:*`` rows).
     """
 
     def __init__(self, db_path: Path, *, limit: int = 200) -> None:
@@ -186,21 +180,19 @@ class CleanupStateReader(_ReadOnlyStore):
         return self._read(self._query)
 
     def _query(self, conn: sqlite3.Connection) -> dict:
-        count = conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
         candidates = conn.execute(
             "SELECT path, size, mtime, first_seen, last_seen FROM candidates "
-            "ORDER BY first_seen ASC, path ASC LIMIT ?",
-            (_WEB_ROW_MAX,),
+            "ORDER BY first_seen ASC, path ASC"
         ).fetchall()
         actions = conn.execute(
             "SELECT path, action, status, size, message, occurred_at FROM actions "
-            "WHERE action NOT LIKE ? AND NOT (action = 'extract' AND status = ?) "
+            "WHERE action IN ('delete', 'rmdir', 'extract') "
             "ORDER BY occurred_at DESC, id DESC LIMIT ?",
-            (_WEB_RECLAIM_LIKE, SKIPPED_PRESENT, self._limit),
+            (self._limit,),
         ).fetchall()
         return {
             "candidates": [dict(row) for row in candidates],
-            "candidate_count": int(count),
+            "candidate_count": len(candidates),
             "actions": [dict(row) for row in actions],
         }
 
@@ -211,8 +203,9 @@ class ExtractionLedgerReader(_ReadOnlyStore):
     The ledger (``extractions``) only ever holds ``claimed`` or ``extracted`` rows: a
     deferral never claims and a failure releases its claim. So each archive's latest
     *recorded service outcome* (the ``extract`` rows the service writes per cycle) is
-    returned beside it; the one-shot ``extract`` command records none. The claim
-    ``token`` is never selected.
+    returned beside it, taken over the whole history; the one-shot ``extract`` command
+    records none. Nothing is capped: the archives and outputs are bounded by the
+    ledger itself. The claim ``token`` is never selected.
     """
 
     def __call__(self) -> Optional[dict]:
@@ -233,26 +226,23 @@ class ExtractionLedgerReader(_ReadOnlyStore):
     def _query(conn: sqlite3.Connection) -> dict:
         archives = conn.execute(
             "SELECT archive_path, status, claimed_at, extracted_at, size, mtime FROM extractions "
-            "ORDER BY COALESCE(extracted_at, claimed_at) DESC, archive_path ASC LIMIT ?",
-            (_WEB_ROW_MAX,),
+            "ORDER BY COALESCE(extracted_at, claimed_at) DESC, archive_path ASC"
         ).fetchall()
         outputs = conn.execute(
             "SELECT output_path, archive_path, created_at FROM extraction_outputs "
-            "ORDER BY created_at DESC, output_path ASC LIMIT ?",
-            (_WEB_ROW_MAX,),
+            "ORDER BY created_at DESC, output_path ASC"
         ).fetchall()
-        outcomes: dict[str, dict] = {}
-        for row in conn.execute(
-            "SELECT path, status, message, occurred_at FROM actions WHERE action = 'extract' "
-            "ORDER BY occurred_at DESC, id DESC LIMIT ?",
-            (_EXTRACT_OUTCOME_SCAN,),
-        ):
-            if row["path"] not in outcomes and len(outcomes) < _WEB_ROW_MAX:
-                outcomes[row["path"]] = dict(row)
+        # Each archive's latest extract action: the newest occurred_at, the newest id on a tie.
+        outcomes = conn.execute(
+            "SELECT path, status, message, occurred_at FROM ("
+            " SELECT path, status, message, occurred_at, ROW_NUMBER() OVER ("
+            "  PARTITION BY path ORDER BY occurred_at DESC, id DESC) AS rank"
+            " FROM actions WHERE action = 'extract') WHERE rank = 1 ORDER BY path"
+        ).fetchall()
         return {
             "archives": [dict(row) for row in archives],
             "outputs": [dict(row) for row in outputs],
-            "outcomes": list(outcomes.values()),
+            "outcomes": [dict(row) for row in outcomes],
         }
 
 

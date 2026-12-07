@@ -334,12 +334,23 @@ class GuardDecisionTests(unittest.TestCase):
             script.write_text('case "$u" in\n  ssh://git@*/*/*) s="${u#ssh://git@}" ;;\n'
                               '  https://*|ssh://*|git+ssh://*) t="${u%ssh://*}" ;;\nesac\n'
                               'case "$u" in ssh://*) a=1 ;; (sftp://*|git+ssh://*) a=2 ;;& *) a=3 ;; esac\n'
+                              'host="${url#git+ssh://}"; base="${url%%sftp://*}"\n'
+                              'git fetch origin\ndocker ps\n'
                               'rm -f "$tmp"\nmv "$a" "$b"\nprintf x > "$out"\n')
             env = {"NO_DELETE_GUARD_TRUSTED_ROOTS": trusted}
             self.assertEqual(decide('bash "%s"' % script, env=env), "allow")
         for command in (
-            "git remote set-url origin ssh://git@github.com/o/r.git; rm -f /tmp/x",
             "echo git+ssh://host/r > /tmp/u.txt",
+            "printf '%s\\n' 'ssh://git@github.com/o/r.git' > /tmp/u.txt",
+            'u="sftp://h/x"; printf x > /tmp/u.txt',
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(decide(command), "allow")
+        for command in (
+            "git remote set-url origin ssh://git@github.com/o/r.git; rm -f /tmp/x",
+            "git clone 'ssh://%s/r' /tmp/r; printf x > /mnt/user/f" % HOST,
+            "/usr/bin/git push \"git+ssh://%s/r\" main; mv /tmp/a /tmp/b" % HOST,
+            "DOCKER_HOST=tcp://%s:2375 docker system prune -af" % HOST,
             "docker -H ssh://%s rmi linuxserver/ffmpeg" % HOST,
             "DOCKER_HOST=ssh://%s docker image prune -af" % HOST,
             "docker -H ssh://%s exec plex mv /data/a.mkv /data/b.mkv" % HOST,
@@ -351,7 +362,7 @@ class GuardDecisionTests(unittest.TestCase):
             "curl scp://%s/mnt/user/x -Q 'rm /mnt/user/y'" % HOST,
             "/tmp/claude/ssh: %s 'mv /mnt/user/a /mnt/user/b'" % HOST,
             "/tmp/claude/ssh: %s 'printf x > /mnt/user/f'" % HOST,
-            # A globbed URL that a ")" closes is a case pattern only at the start of a clause.
+            # A URL inside a subshell, $( ) or a case body is still a transport argument.
             "x=$(git ls-remote --upload-pack='truncate -s0 /mnt/user/x; git-upload-pack' ssh://%s/r\\*)" % HOST,
             "(git push --receive-pack='mv /mnt/user/a.mkv /mnt/user/b.mkv' ssh://%s/r\\?)" % HOST,
             "DOCKER_HOST=$(printf %%.24s ssh://%s\\*) docker image prune -af" % HOST,

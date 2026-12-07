@@ -40,8 +40,8 @@ def _run_summary(report: dict) -> str:
     mode = "dry run (nothing deleted)" if report.get("dry_run") else "live (deletes eligible files)"
     roots = report.get("watch_roots") or []
     parts = [
-        f'<p class="sub">Last run finished {_esc(_stamp(finished))} after {_esc(took)} &middot; '
-        f"{_esc(mode)}</p>",
+        f'<p class="sub">Last run started {_esc(_stamp(started))} UTC and finished '
+        f"{_esc(_stamp(finished))} UTC after {_esc(took)} &middot; {_esc(mode)}</p>",
         _tiles(
             (
                 ("Eligible", report.get("eligible_count", 0), "primary"),
@@ -67,13 +67,40 @@ def _run_summary(report: dict) -> str:
         )
     parts.append(_render_messages(report.get("errors"), "err"))
     parts.append(_render_messages(report.get("warnings"), "warn"))
+    actions = [a for a in report.get("actions") or [] if isinstance(a, dict)]
+    if actions:
+        parts.append(
+            f'<p class="sub">The last run&#x27;s {len(actions)} action(s), from its report:</p>'
+            "<table><thead><tr><th>Action</th><th>Status</th><th>Size</th><th>Path</th>"
+            "<th>Detail</th></tr></thead>"
+            f"<tbody>{''.join(_report_action_row(a) for a in actions)}</tbody></table>"
+        )
     return "".join(parts)
+
+
+def _status_tag(status: str) -> str:
+    return _tag(status, {"deleted": "keep", "extracted": "keep", "failed": "bad"}.get(status, "unknown"))
+
+
+def _report_action_row(row: dict) -> str:
+    return (
+        "<tr>"
+        f'<td>{_esc(row.get("action", "?"))}</td>'
+        f'<td>{_status_tag(str(row.get("status") or "?"))}</td>'
+        f'<td class="num">{_esc(_fmt_bytes(row.get("size", 0)))}</td>'
+        f'<td>{_path_html(row.get("path", "?"))}</td>'
+        f'<td>{_esc(row.get("message", ""))}</td>'
+        "</tr>"
+    )
 
 
 def _candidate_row(row: dict) -> str:
     if row.get("future_mtime"):
-        status = _tag("future mtime", "bad")
-        age = f'{_tag("future mtime", "bad")} eligible {_esc(_stamp(row.get("eligible_at")))} at the earliest'
+        status = _tag("future mtime — never eligible", "bad")
+        age = (
+            "never eligible while its mtime is in the future; "
+            f'eligible {_esc(_stamp(row.get("eligible_at")))} at the earliest'
+        )
     else:
         status = _tag("eligible", "keep") if row.get("eligible") else _tag("waiting", "unknown")
         left = row.get("age_remaining_seconds") or 0
@@ -119,13 +146,11 @@ def _candidates(payload: dict) -> str:
 
 
 def _action_row(row: dict) -> str:
-    status = str(row.get("status") or "?")
-    css = {"deleted": "keep", "extracted": "keep", "failed": "bad"}.get(status, "unknown")
     return (
         "<tr>"
         f'<td class="num">{_esc(_stamp(row.get("occurred_at")))}</td>'
         f'<td>{_esc(row.get("action", "?"))}</td>'
-        f"<td>{_tag(status, css)}</td>"
+        f'<td>{_status_tag(str(row.get("status") or "?"))}</td>'
         f'<td class="num">{_esc(_fmt_bytes(row.get("size", 0)))}</td>'
         f'<td>{_path_html(row.get("path", "?"))}</td>'
         f'<td>{_esc(row.get("message", ""))}</td>'

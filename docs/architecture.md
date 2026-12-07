@@ -181,13 +181,14 @@ and the cleaner's `last-run.json`) publish through `fileio.atomic_write_text` (t
 
 #### Operations pages and the log buffer (#116-#118)
 
-`/cleanup` joins the cleaner's `last-run.json` with the live `candidates` table and the
-recent non-web `actions` rows; each candidate's grace and file-age timers use the same
+`/cleanup` joins the cleaner's `last-run.json` with every row of the live `candidates`
+table and the 200 most recent `delete`/`rmdir`/`extract` `actions` rows; each candidate's grace and file-age timers use the same
 two comparisons as `StateStore.get_eligible_candidates`, and a future mtime is flagged
 with its earliest eligible time. `/extraction` merges the `extractions` ledger (which only
-ever holds `claimed` or `extracted`) with each archive's latest recorded `extract` outcome,
-because a deferral never claims and a failure releases its claim; the claim token is never
-selected. `/logs` reads `logbuffer.RingBufferHandler`, a bounded deque on the root logger
+ever holds `claimed` or `extracted`) with each archive's latest recorded `extract` outcome
+over the whole history, because a deferral never claims and a failure releases its claim; an
+outcome newer than the ledger row is the current status. No list is row-capped; the claim
+token is never selected. `/logs` reads `logbuffer.RingBufferHandler`, a bounded deque on the root logger
 that `cli.configure_logging` installs (after the stderr handler) only for the `web`
 command and `service` with `WEB_ENABLED=true`. It formats each record at emit time under
 the handler lock and floors at INFO, so the DEBUG access log and request URLs are never

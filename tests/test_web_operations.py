@@ -33,7 +33,7 @@ from unraid_cache_cleaner.web.viewer import file_report_provider  # noqa: E402
 
 import test_extractor as tx  # noqa: E402
 import test_web_actions as wa  # noqa: E402
-from unraid_cache_cleaner.extractor import Extractor  # noqa: E402
+from unraid_cache_cleaner.extractor import FUTURE_MTIME_MESSAGE, Extractor  # noqa: E402
 
 NOW = 1_800_000_000.0
 GRACE = 3600
@@ -141,7 +141,7 @@ class CleanupTests(_Tmp):
         actions = [(a["action"], a["status"]) for a in payload["actions"]]
         self.assertIn(("delete", "would_delete"), actions)
         self.assertIn(("extract", "extracted"), actions)
-        self.assertNotIn(("extract", "skipped_present"), actions)
+        self.assertIn(("extract", "skipped_present"), actions)
         self.assertFalse(any(a.startswith("web-reclaim:") for a, _ in actions))
 
     def test_grace_and_age_thresholds_match_the_deletion_query(self) -> None:
@@ -161,7 +161,8 @@ class CleanupTests(_Tmp):
         html = body.decode("utf-8")
         self.assertEqual(status, 200)
         self.assertIn("w &lt;b&gt;", html)
-        self.assertIn("future mtime", html)
+        self.assertIn("future mtime — never eligible", html)
+        self.assertIn("never eligible while its mtime is in the future", html)
         self.assertIn("/data/ready.mkv", html)
         self.assertIn("form-action 'none'", headers["Content-Security-Policy"])
         self.assertIn("as of 2027-01-15 08:00:00 UTC", html)
@@ -188,6 +189,28 @@ class CleanupTests(_Tmp):
         self.assertFalse(only_db["available"])
         self.assertTrue(only_db["state_available"])
         self.assertEqual(len(only_db["candidates"]), 1)
+
+    def test_report_actions_and_start_render_without_a_database(self) -> None:
+        report = dict(
+            self.REPORT,
+            actions=[{"path": "/data/gone.mkv", "action": "delete", "status": "would_delete", "size": 5,
+                      "message": "dry-run mode"}],
+        )
+        (self.dir / "last-run.json").write_text(json.dumps(report))
+        html = self._ops().render_cleanup_html()
+        self.assertIn("/data/gone.mkv", html)
+        self.assertIn("would_delete", html)
+        self.assertIn("started 2027-01-15 07:59:30", html)
+        self.assertFalse(self.db.exists())
+
+    def test_every_candidate_is_reachable(self) -> None:
+        records = {
+            Path(f"/data/c{i:04d}"): FileRecord(Path(f"/data/c{i:04d}"), 1, NOW - MIN_AGE) for i in range(1001)
+        }
+        self.store().sync_candidates(records, NOW - GRACE)
+        payload = self._ops().cleanup_api()
+        self.assertEqual((payload["candidate_count"], len(payload["candidates"])), (1001, 1001))
+        self.assertIn("/data/c1000", self._ops().render_cleanup_html())
 
     def test_corrupt_db_reads_as_unavailable(self) -> None:
         self.db.write_bytes(b"not a sqlite database" * 100)
@@ -356,6 +379,56 @@ class ExtractionTests(_Tmp):
         (entry,) = payload["archives"]
         self.assertEqual((entry["state"], entry["future_mtime"]), ("deferred", True))
         self.assertIn("future mtime", html)
+
+    def test_html_shows_claimed_and_extracted_times_after_a_later_scan(self) -> None:
+        self._seed()
+        self.store().record_actions(
+            [ActionRecord(Path("/data/done.rar"), "extract", "skipped_present", 0, "already extracted")], NOW - 1
+        )
+        html = self._ops().render_extraction_html()
+        self.assertIn("2027-01-15 07:58:20", html)  # claimed at NOW - 100
+        self.assertIn("2027-01-15 07:58:30", html)  # extracted at NOW - 90
+        self.assertIn("skipped present at 2027-01-15 07:59:59", html)
+
+    def test_a_newer_deferral_of_a_reused_path_wins_over_the_old_extraction(self) -> None:
+        self._seed()
+        self.store().record_actions(
+            [ActionRecord(Path("/data/done.rar"), "extract", "deferred_incomplete", 0, "settling")], NOW - 1
+        )
+        payload = self._ops().extraction_api()
+        done = next(a for a in payload["archives"] if a["archive_path"] == "/data/done.rar")
+        self.assertEqual(done["state"], "deferred")
+        self.assertEqual(done["extracted_at"], NOW - 90)
+        self.assertEqual(payload["counts"], {"extracted": 0, "deferred": 2, "failed": 1})
+
+    def test_an_old_future_mtime_deferral_does_not_flag_a_later_extraction(self) -> None:
+        store = self.store()
+        store.record_actions(
+            [ActionRecord(Path("/data/late.rar"), "extract", "deferred_incomplete", 0, FUTURE_MTIME_MESSAGE)],
+            NOW - 500,
+        )
+        claim = store.claim_extraction(Path("/data/late.rar"), NOW - 100, size=5, mtime=NOW - 200)
+        store.complete_extraction(Path("/data/late.rar"), [Path("/data/late/a.mkv")], NOW - 90, token=claim.token)
+        (entry,) = self._ops().extraction_api()["archives"]
+        self.assertEqual((entry["state"], entry["future_mtime"]), ("extracted", False))
+
+    def test_outcomes_and_outputs_are_complete_over_long_histories(self) -> None:
+        store = self.store()
+        store.record_actions([ActionRecord(Path("/data/bad.rar"), "extract", "failed", 0, "crc")], NOW - 9000)
+        for i in range(60):
+            store.record_actions(
+                [ActionRecord(Path("/data/ok.rar"), "extract", "skipped_present", 0, "present")] * 100, NOW - i
+            )
+        store._connection.executemany(
+            "INSERT INTO extraction_outputs (output_path, archive_path, created_at) VALUES (?, ?, ?)",
+            [(f"/data/big/{i:04d}.mkv", "/data/big.rar", NOW) for i in range(1001)],
+        )
+        store._connection.commit()
+        payload = self._ops().extraction_api()
+        states = {a["archive_path"]: a["state"] for a in payload["archives"]}
+        self.assertEqual(states["/data/bad.rar"], "failed")
+        self.assertEqual(len(payload["outputs"]), 1001)
+        self.assertEqual(payload["counts"]["failed"], 1)
 
     def test_failure_message_is_escaped(self) -> None:
         self._seed()
