@@ -21,9 +21,12 @@ def atomic_write_text(
 
     The temp file gets a unique name in the destination's directory (created with
     ``O_EXCL``), so it stays on the same filesystem for ``os.replace`` and two writers
-    sharing a volume never share a scratch path. An existing destination's mode is
-    kept, and the temp is created ``0600`` and widened to it only after the data is
-    written, so a private report is never readable mid-write. On the first write it
+    sharing a volume never share a scratch path. An existing destination's owner,
+    group and mode are kept, and the temp is created ``0600`` and widened to that mode
+    only after the data is written, so a private report is never readable mid-write.
+    When the owner and group cannot be kept, the ``follow_symlinks`` writer writes in
+    place instead (as a plain write would); the other publishes with the writer's own,
+    as the Plex report always has. On the first write it
     gets ``first_mode``, or with ``first_mode=None`` the mode a plain
     ``open(..., "w")`` would give (``0666`` less the process umask).
 
@@ -50,6 +53,17 @@ def atomic_write_text(
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(data)
         if existing is not None:
+            created = tmp.stat()
+            if (created.st_uid, created.st_gid) != (existing.st_uid, existing.st_gid):
+                try:
+                    os.chown(tmp, existing.st_uid, existing.st_gid)
+                except OSError:
+                    if follow_symlinks:
+                        # Who may read it cannot be kept by a replacement: write in place, as
+                        # the plain writer this replaced did, keeping owner, group and mode.
+                        with open(target, "w", encoding="utf-8") as handle:
+                            handle.write(data)
+                        return
             os.chmod(tmp, stat.S_IMODE(existing.st_mode))
         elif first_mode is not None:
             os.chmod(tmp, first_mode)

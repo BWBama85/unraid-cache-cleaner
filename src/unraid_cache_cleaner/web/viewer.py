@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import stat as stat_module
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Callable, List, Optional
@@ -63,10 +65,24 @@ def file_report_provider(path: Path, *, label: str = "Plex duplicate report") ->
 
 
 def _read_report(path: Path, label: str) -> Optional[dict]:
+    # Opened without blocking and checked on the open descriptor: only a regular file is a
+    # snapshot. A FIFO would block the request and steal its writer's data, and a device
+    # such as /dev/zero would never end.
     try:
-        text = path.read_text(encoding="utf-8")
-    except (FileNotFoundError, IsADirectoryError, PermissionError, OSError):
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
         return None
+    try:
+        if not stat_module.S_ISREG(os.fstat(fd).st_mode):
+            LOGGER.warning("%s at %s is not a regular file; showing empty state", label, path)
+            return None
+        os.set_blocking(fd, True)
+        with os.fdopen(fd, "r", encoding="utf-8", closefd=False) as handle:
+            text = handle.read()
+    except (OSError, UnicodeDecodeError):
+        return None
+    finally:
+        os.close(fd)
     try:
         data = json.loads(text)
     except (json.JSONDecodeError, ValueError, UnicodeDecodeError):

@@ -220,9 +220,9 @@ class OperationsViewer:
             )
         for entry in merged.values():
             entry["outcome_current"] = self._outcome_is_current(entry)
-            if entry["outcome_current"] or entry["ledger_status"] is None:
-                # The outcome describes the archive now (it is newer than the ledger row, or
-                # there is none, as in a dry run): its flag and size, not an older row's.
+            if entry.get("outcome") is not None and self._outcome_is_newer(entry):
+                # The newest observation describes the archive now, whatever its status (a
+                # dry run claims nothing): its flag and size, not an older ledger row's.
                 entry["future_mtime"] = entry["outcome_message"] == FUTURE_MTIME_MESSAGE
                 entry["size"] = entry["outcome_size"]
             entry["state"] = self._archive_state(entry)
@@ -233,16 +233,21 @@ class OperationsViewer:
         return sorted(merged.values(), key=lambda e: (-(e["last_change"] or 0), e["archive_path"]))
 
     @staticmethod
-    def _outcome_is_current(entry: dict) -> bool:
-        """A deferral or failure recorded after the ledger row's last stamp describes the
-        archive now (a new download reusing an extracted path); otherwise the ledger does."""
+    def _outcome_is_newer(entry: dict) -> bool:
+        """Whether the latest outcome was recorded after the ledger row's last stamp (or
+        there is no ledger row)."""
 
-        if entry.get("outcome") not in _OUTCOME_STATE:
-            return False
         stamps = [t for t in (entry["extracted_at"], entry["claimed_at"]) if t is not None]
         if entry["ledger_status"] is None or not stamps:
             return True
         return entry["outcome_at"] is not None and entry["outcome_at"] > max(stamps)
+
+    @classmethod
+    def _outcome_is_current(cls, entry: dict) -> bool:
+        """A deferral or failure recorded after the ledger row describes the archive's
+        status now (a new download reusing an extracted path); otherwise the ledger does."""
+
+        return entry.get("outcome") in _OUTCOME_STATE and cls._outcome_is_newer(entry)
 
     @staticmethod
     def _archive_state(entry: dict) -> str:

@@ -84,7 +84,7 @@ PY_WRITE = re.compile(r"\bopen\s*\([^)]*['\"][rbt]*[wax+][rbt+]*['\"]|\.write_(?
 PROTECTED = re.compile(r"(?:\.claude/(?:settings(?:\.local)?\.json|scripts/no-delete-guard\.py)|tests/test_no_delete_guard\.py)(?![\w.-])")
 # The client by name or path (not a URL scheme: "ssh:" followed by "//"), rsync to host:path, rsync://.
 REMOTE = re.compile(r"(?<![\w.-])(?:[\w.~/-]*/)?(?:ssh|scp|sftp)(?![\w./-]|://)"
-                    r"|\brsync\b[^\n;|&]*\s['\"]?(?:\[[0-9A-Fa-f:.%]+\]|[\w.@-]+):|\brsync://")
+                    r"|\brsync\b[^\n;|&]*\s['\"]?(?:\[[0-9A-Fa-f:.%]+\]|[\w.@-]+):(?!//)|\brsync://")
 REMOTE_RULES = (
     ("delete command", re.compile(DELETE_WORD + r"|(?<![\w.-])truncate(?![\w.-])")),
     ("find -delete", re.compile(r"(?<![\w-])-delete(?![\w-])")),

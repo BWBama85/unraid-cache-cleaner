@@ -302,6 +302,29 @@ class AtomicReportWriterTests(_Tmp):
         self.assertEqual(spy.call_args.args[2], 0o600)
         self.assertEqual(os.stat(target).st_mode & 0o777, 0o600)
 
+    def test_ownership_that_cannot_be_kept_falls_back_to_an_in_place_write(self) -> None:
+        target = self.dir / "last-run.json"
+        target.write_text("{}")
+        created_gid = os.stat(target).st_gid
+        other = next((g for g in os.getgroups() if g != created_gid), None)
+        if other is None:
+            self.skipTest("needs a second group to own the report")
+        os.chown(target, -1, other)
+        inode = os.stat(target).st_ino
+        with mock.patch.object(fileio.os, "chown", side_effect=PermissionError("not permitted")):
+            fileio.atomic_write_text(target, '{"n": 1}', first_mode=None, follow_symlinks=True)
+        after = os.stat(target)
+        self.assertEqual((after.st_ino, after.st_gid), (inode, other))
+        self.assertEqual(json.loads(target.read_text()), {"n": 1})
+        self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ["last-run.json"])
+
+    def test_the_report_reader_skips_a_fifo_without_blocking_or_reading_it(self) -> None:
+        fifo = self.dir / "last-run.json"
+        os.mkfifo(fifo)
+        started = __import__("time").monotonic()
+        self.assertIsNone(file_report_provider(fifo, label="cleanup run report")())
+        self.assertLess(__import__("time").monotonic() - started, 2)
+
     def test_a_special_destination_is_written_in_place_not_replaced(self) -> None:
         fifo = self.dir / "report.fifo"
         os.mkfifo(fifo)
@@ -494,6 +517,14 @@ class ExtractionTests(_Tmp):
         actions, _ = service._run_extraction([], (self.dir,))
         self.assertEqual([a.size for a in actions], [123, 7, 0])
 
+    def test_a_newer_dry_run_outcome_supplies_the_size_over_an_old_ledger_row(self) -> None:
+        store = self.store()
+        claim = store.claim_extraction(Path("/data/re.rar"), NOW - 100, size=50, mtime=NOW - 200)
+        store.complete_extraction(Path("/data/re.rar"), [], NOW - 90, token=claim.token)
+        store.record_actions([ActionRecord(Path("/data/re.rar"), "extract", "would_extract", 77, "dry-run")], NOW - 1)
+        (entry,) = self._ops().extraction_api()["archives"]
+        self.assertEqual((entry["state"], entry["size"], entry["future_mtime"]), ("extracted", 77, False))
+
     def test_a_dry_run_outcome_without_a_ledger_row_shows_its_size(self) -> None:
         self.store().record_actions([ActionRecord(Path("/data/d.rar"), "extract", "would_extract", 55, "dry-run")], NOW - 1)
         ops = self._ops()
@@ -661,6 +692,16 @@ class LogsPageTests(unittest.TestCase):
         self.assertIn('<option value="ERROR" selected>', html)
         self.assertIn("form-action 'self'", headers["Content-Security-Policy"])
         self.assertIn("docker logs", html)
+
+    def test_a_surrogate_escaped_filename_renders_instead_of_failing(self) -> None:
+        name = b"/data/caf\xe9.mkv".decode("utf-8", "surrogateescape")
+        self.handler.handle(_record("unraid_cache_cleaner.service", logging.WARNING, "odd name %s" % name))
+        with _serve(OperationsViewer(log_buffer=self.handler, clock=lambda: NOW)) as base:
+            status, _, page = _fetch(base + "/logs")
+        html = page.decode("utf-8")
+        self.assertEqual(status, 200)
+        self.assertIn("odd name /data/caf\\udce9.mkv", html)
+        self.assertIn("Run complete", html)
 
     def test_disabled_buffer(self) -> None:
         with _serve(OperationsViewer()) as base:

@@ -986,7 +986,9 @@ def _json(payload: dict) -> tuple:
 
 
 def _html(page: str) -> tuple:
-    return HTTPStatus.OK, _HTML, page.encode("utf-8")
+    # A log line or path can hold a filename decoded with surrogateescape; it renders as a
+    # visible escape instead of failing the page.
+    return HTTPStatus.OK, _HTML, page.encode("utf-8", errors="backslashreplace")
 
 
 def _get_report_html(handler: _Handler, path: str) -> tuple:

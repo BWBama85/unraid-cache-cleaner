@@ -335,7 +335,7 @@ class GuardDecisionTests(unittest.TestCase):
                               '  https://*|ssh://*|git+ssh://*) t="${u%ssh://*}" ;;\nesac\n'
                               'case "$u" in ssh://*) a=1 ;; (sftp://*|git+ssh://*) a=2 ;;& *) a=3 ;; esac\n'
                               'host="${url#git+ssh://}"; base="${url%%sftp://*}"\n'
-                              'git fetch origin\ndocker ps\n'
+                              'git fetch origin\ndocker ps\necho "rsync ssh://example/repo"\n'
                               'rm -f "$tmp"\nmv "$a" "$b"\nprintf x > "$out"\n')
             env = {"NO_DELETE_GUARD_TRUSTED_ROOTS": trusted}
             self.assertEqual(decide('bash "%s"' % script, env=env), "allow")
