@@ -72,10 +72,12 @@ class HostBoundRedirectHandler(urllib.request.HTTPRedirectHandler):
         target = urllib.parse.urlparse(newurl)
         target_host = (target.hostname or "").lower()
         if target_host != self._allowed_host or (self._require_tls and target.scheme != "https"):
+            # The destination is not quoted: it is server-supplied, and a proxy could reflect a
+            # request's credential into it.
+            reason = "a TLS-downgrading" if target_host == self._allowed_host else "a cross-host"
             raise self._error_factory(
-                f"{status_text(code)}: {self._service_name} redirected to "
-                f"'{target.scheme}://{target.hostname or 'unknown'}'; refusing to follow a "
-                "cross-host or TLS-downgrading redirect so credentials stay on-box.",
+                f"{status_text(code)}: {self._service_name} sent {reason} redirect; refusing to "
+                "follow it so credentials stay on-box.",
                 status_code=code,
             )
         return super().redirect_request(req, fp, code, msg, headers, newurl)

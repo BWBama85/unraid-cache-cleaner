@@ -497,6 +497,33 @@ class CleanupTests(_Tmp):
         replacement._connection.close()
         self.assertEqual([c["path"] for c in reader()["candidates"]], ["/data/b"])
 
+    def test_a_database_swapped_in_during_the_open_is_not_cached_as_the_old_one(self) -> None:
+        from unraid_cache_cleaner import state
+
+        self.store().sync_candidates({Path("/data/a"): FileRecord(Path("/data/a"), 1, NOW)}, NOW)
+        other = self.dir / "other.sqlite3"
+        other_store = StateStore(other)
+        other_store.sync_candidates({Path("/data/b"): FileRecord(Path("/data/b"), 1, NOW)}, NOW)
+        other_store._connection.close()
+        aside = self.dir / "aside.sqlite3"
+        real_connect = state.sqlite3.connect
+        swapped = []
+
+        def swap_then_connect(*args, **kwargs):
+            if not swapped:
+                os.replace(self.db, aside)  # A moves aside and B takes its path mid-open
+                os.replace(other, self.db)
+                swapped.append(True)
+            return real_connect(*args, **kwargs)
+
+        reader = CleanupStateReader(self.db)
+        with mock.patch.object(state.sqlite3, "connect", side_effect=swap_then_connect):
+            first = reader()
+        self.assertIsNone(first, "a database that changed during the open is not served or cached")
+        os.replace(self.db, other)  # B leaves, A is restored
+        os.replace(aside, self.db)
+        self.assertEqual([c["path"] for c in reader()["candidates"]], ["/data/a"])
+
     def test_a_fifo_at_the_database_path_reads_as_unavailable_without_blocking(self) -> None:
         os.mkfifo(self.db)
         started = __import__("time").monotonic()

@@ -149,7 +149,19 @@ class _ReadOnlyStore:
             )
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA query_only=ON")
+            # Make SQLite open the file now, then check the path still names the file it was
+            # checked as: a database swapped in meanwhile must not be cached under the old
+            # identity (restoring the old one would then keep serving the other).
+            conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchall()
         except (sqlite3.DatabaseError, ValueError):
+            return None
+        try:
+            after = os.stat(self._db_path)
+            same = (after.st_dev, after.st_ino) == identity
+        except OSError:
+            same = False
+        if not same:
+            conn.close()
             return None
         self._conn, self._identity = conn, identity
         return conn
