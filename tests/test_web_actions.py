@@ -2005,6 +2005,22 @@ class ConfirmationFlowHttpTests(unittest.TestCase):
         service = _service(payload, config=config, deleter=deleter)
         return payload, service, deleter, real
 
+    def test_a_preview_refusal_naming_a_non_utf8_filename_reaches_the_browser(self) -> None:
+        name = b"/plex/caf\xe9.mkv".decode("utf-8", "surrogateescape")
+        keeper = _keeper()
+        group = _group([keeper, _copy(name, 5, media_id=21, association="untracked")], keeper=keeper)
+        payload = _report([group])
+        service = _service(payload, config=_config(web_media_path_map=()))
+        with _serve(payload, service) as base:
+            status, _, raw = _post_resp(
+                base + "/actions/preview",
+                _form(token="tok", report_generated_at=GEN, target="900:2"),
+                _FORM_CT,
+            )
+        self.assertIsNotNone(status)
+        self.assertIn(b"WEB_MEDIA_PATH_MAP", raw)
+        self.assertIn(b"caf\\udce9", raw)
+
     def test_preview_renders_confirmation_and_sets_unlock_cookie(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             payload, service, deleter, real = self._fs_service(tmp)

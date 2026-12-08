@@ -237,7 +237,7 @@ class _Handler(BaseHTTPRequestHandler):
             # A refused Host gets the brand only: no page list for an unrecognized client.
             nav=(),
         )
-        data = page.encode("utf-8")
+        data = page.encode("utf-8", errors="backslashreplace")
         self.send_response(HTTPStatus.FORBIDDEN)
         self._common_headers(len(data), "text/html; charset=utf-8")
         self.end_headers()
@@ -299,12 +299,12 @@ class _Handler(BaseHTTPRequestHandler):
 
         if path.startswith("/api/"):
             what = "action history" if path == "/api/actions" else "this view"
-            body = json.dumps({"message": f"{what} requires authentication"}, sort_keys=True).encode("utf-8")
+            body = json.dumps({"message": f"{what} requires authentication"}, sort_keys=True).encode("utf-8", errors="backslashreplace")
             return HTTPStatus.FORBIDDEN, "application/json; charset=utf-8", body
         page = render_history_locked_html(
             can_unlock=self._can_unlock(), nav=self._nav(), active=_page_path(path)
         )
-        return HTTPStatus.FORBIDDEN, "text/html; charset=utf-8", page.encode("utf-8")
+        return HTTPStatus.FORBIDDEN, "text/html; charset=utf-8", page.encode("utf-8", errors="backslashreplace")
 
     def _report_auth_denied(self, path: str) -> tuple:
         """The ``403`` for a request behind the report gate that failed auth (#85) —
@@ -313,13 +313,13 @@ class _Handler(BaseHTTPRequestHandler):
 
         if path.startswith("/api/"):
             what = "report" if path == "/api/report" else "this view"
-            body = json.dumps({"message": f"{what} requires authentication"}, sort_keys=True).encode("utf-8")
+            body = json.dumps({"message": f"{what} requires authentication"}, sort_keys=True).encode("utf-8", errors="backslashreplace")
             return HTTPStatus.FORBIDDEN, "application/json; charset=utf-8", body
         active = _page_path(path)
         page = render_report_locked_html(
             can_unlock=self._can_unlock(), nav=self._nav(), active=active, next_path=active or "/"
         )
-        return HTTPStatus.FORBIDDEN, "text/html; charset=utf-8", page.encode("utf-8")
+        return HTTPStatus.FORBIDDEN, "text/html; charset=utf-8", page.encode("utf-8", errors="backslashreplace")
 
     def _nav(self) -> NavItems:
         """The navigation visible on this server, filtered by each entry's predicate.
@@ -345,7 +345,7 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             route = _GET_ROUTE_INDEX.get(path)
             if route is None:
-                return HTTPStatus.NOT_FOUND, _HTML, self._viewer.render_not_found(nav=self._nav()).encode("utf-8")
+                return HTTPStatus.NOT_FOUND, _HTML, self._viewer.render_not_found(nav=self._nav()).encode("utf-8", errors="backslashreplace")
             if route.gate == _GATE_HISTORY and not self._history_view_authorized():
                 return self._history_auth_denied(path)
             if route.gate == _GATE_LOGS and not self._history_view_authorized():
@@ -367,7 +367,7 @@ class _Handler(BaseHTTPRequestHandler):
                 _HTML,
                 _page(
                     "Error", "<h1>500</h1><p>The report could not be rendered.</p>", nav=self._nav()
-                ).encode("utf-8"),
+                ).encode("utf-8", errors="backslashreplace"),
             )
 
     def _resolve_rescan_status(self, path: str) -> tuple:
@@ -380,18 +380,18 @@ class _Handler(BaseHTTPRequestHandler):
             if path == "/api/rescan":
                 body = json.dumps(
                     {"message": "report regeneration is not available"}, sort_keys=True
-                ).encode("utf-8")
+                ).encode("utf-8", errors="backslashreplace")
                 return HTTPStatus.NOT_FOUND, "application/json; charset=utf-8", body
             return (
                 HTTPStatus.NOT_FOUND,
                 "text/html; charset=utf-8",
-                self._viewer.render_not_found(nav=self._nav()).encode("utf-8"),
+                self._viewer.render_not_found(nav=self._nav()).encode("utf-8", errors="backslashreplace"),
             )
         if not self._reclaim_credential_ok():
             if path == "/api/rescan":
                 body = json.dumps(
                     {"message": "report regeneration requires authentication"}, sort_keys=True
-                ).encode("utf-8")
+                ).encode("utf-8", errors="backslashreplace")
                 return HTTPStatus.FORBIDDEN, "application/json; charset=utf-8", body
             page = render_report_locked_html(
                 can_unlock=self._can_unlock(),
@@ -399,16 +399,16 @@ class _Handler(BaseHTTPRequestHandler):
                 active=rescan_page.PATH,
                 next_path=rescan_page.PATH,
             )
-            return HTTPStatus.FORBIDDEN, "text/html; charset=utf-8", page.encode("utf-8")
+            return HTTPStatus.FORBIDDEN, "text/html; charset=utf-8", page.encode("utf-8", errors="backslashreplace")
         status = rescan.status()
         if path == "/api/rescan":
-            body = json.dumps(status.as_dict(), sort_keys=True).encode("utf-8")
+            body = json.dumps(status.as_dict(), sort_keys=True).encode("utf-8", errors="backslashreplace")
             return HTTPStatus.OK, "application/json; charset=utf-8", body
         nonce = self._rescan_script_nonce(status)
         return (
             HTTPStatus.OK,
             "text/html; charset=utf-8",
-            render_rescan_status_html(status, script_nonce=nonce, nav=self._nav()).encode("utf-8"),
+            render_rescan_status_html(status, script_nonce=nonce, nav=self._nav()).encode("utf-8", errors="backslashreplace"),
         )
 
     #: The per-response CSP script nonce (#80). Defaults to ``None`` (scripts fully
@@ -537,7 +537,7 @@ class _Handler(BaseHTTPRequestHandler):
         # server does not serve (every GET route is GET/HEAD only).
         body = json.dumps(
             {"error": "method not allowed", "detail": "no such method for this route"}
-        ).encode("utf-8")
+        ).encode("utf-8", errors="backslashreplace")
         self.send_response(HTTPStatus.METHOD_NOT_ALLOWED)
         self.send_header("Allow", "GET, HEAD")
         self._common_headers(len(body), "application/json; charset=utf-8")
@@ -852,14 +852,14 @@ class _Handler(BaseHTTPRequestHandler):
             remaining -= len(chunk)
 
     def _write_json(self, status: int, payload: dict) -> None:
-        body = json.dumps(payload, sort_keys=True).encode("utf-8")
+        body = json.dumps(payload, sort_keys=True).encode("utf-8", errors="backslashreplace")
         self.send_response(status)
         self._common_headers(len(body), "application/json; charset=utf-8")
         self.end_headers()
         self.wfile.write(body)
 
     def _write_html(self, status: int, html: str, *, set_cookie: Optional[str] = None) -> None:
-        body = html.encode("utf-8")
+        body = html.encode("utf-8", errors="backslashreplace")
         self.send_response(status)
         self._common_headers(len(body), "text/html; charset=utf-8")
         if set_cookie is not None:
@@ -992,7 +992,7 @@ class Route:
 
 
 def _json(payload: dict) -> tuple:
-    return HTTPStatus.OK, _JSON, json.dumps(payload, sort_keys=True).encode("utf-8")
+    return HTTPStatus.OK, _JSON, json.dumps(payload, sort_keys=True).encode("utf-8", errors="backslashreplace")
 
 
 def _html(page: str) -> tuple:
