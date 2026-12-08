@@ -60,6 +60,22 @@ class HostBoundRedirectHandler(urllib.request.HTTPRedirectHandler):
         self._service_name = service_name
         self._error_factory = error_factory
 
+    def http_error_302(self, req, fp, code, msg, headers):  # type: ignore[override]
+        # urllib parses the Location header before ``redirect_request`` runs; a malformed one
+        # (an unmatched "[") raises ValueError there. Map it to the service's own error.
+        try:
+            return super().http_error_302(req, fp, code, msg, headers)
+        except ValueError:
+            raise self._error_factory(
+                f"{status_text(code)}: {self._service_name} sent a redirect with a malformed "
+                "location; refusing to follow it.",
+                status_code=code,
+            ) from None
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_302
+    if hasattr(urllib.request.HTTPRedirectHandler, "http_error_308"):  # Python 3.11+ follows 308
+        http_error_308 = http_error_302
+
     def redirect_request(
         self,
         req: urllib.request.Request,

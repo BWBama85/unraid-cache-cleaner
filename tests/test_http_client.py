@@ -267,7 +267,7 @@ class TaxonomyTests(unittest.TestCase):
         output = "\n".join(logs.output)
         self.assertNotIn("URLPASS", output)
         self.assertNotIn("x=1", output)
-        self.assertIn("Demo GET /thing failed (attempt 1/2)", output)
+        self.assertIn("Demo GET request failed (attempt 1/2)", output)
 
     def test_connect_and_read_failures_never_carry_url_credentials(self) -> None:
         for failure in (urllib.error.URLError("refused"), socket.timeout("timed out")):
@@ -284,6 +284,26 @@ class TaxonomyTests(unittest.TestCase):
                 self.assertNotIn("URLPASS", "\n".join(logs.output))
                 self.assertNotIn("URLPASS", str(ctx.exception))
                 self.assertIn("http://demo:9000", str(ctx.exception))
+
+    def test_a_credential_in_the_base_path_never_reaches_the_retry_log(self) -> None:
+        client = _DemoClient("https://gateway/PATHSECRET/plex", "T", max_attempts=2, backoff_seconds=0,
+                             sleep=lambda _s: None)
+        client._opener = _RecordingOpener(_raiser(urllib.error.URLError("refused")))
+        with self.assertLogs("unraid_cache_cleaner.http_client", level="DEBUG") as logs:
+            with self.assertRaises(_DemoError):
+                client.get_json("/library/sections")
+        self.assertNotIn("PATHSECRET", "\n".join(logs.output))
+
+    def test_a_malformed_redirect_location_is_the_service_error(self) -> None:
+        from unraid_cache_cleaner.plex import PlexClient, PlexClientError
+
+        plex = PlexClient("http://plex:32400", "TOKEN")
+        plex._opener.add_handler(
+            _FakeHTTPHandler(lambda req: _FakeHTTPResponse(302, "Location: http://[::1/next\n"))
+        )
+        with self.assertRaises(PlexClientError) as ctx:
+            plex.fetch_sections()
+        self.assertIn("HTTP 302 Found: Plex sent a redirect with a malformed location", str(ctx.exception))
 
     def test_a_credential_in_the_base_url_query_never_reaches_messages(self) -> None:
         client = _DemoClient("http://demo:9000/?X-Plex-Token=QUERYSECRET", "T", max_attempts=2, backoff_seconds=0,

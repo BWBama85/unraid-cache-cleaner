@@ -274,12 +274,10 @@ class JsonHttpClient:
             if retryable and attempt < self.max_attempts:
                 delay = min(self.backoff_seconds * (2 ** (attempt - 1)), _MAX_BACKOFF_SECONDS)
                 LOGGER.debug(
-                    "%s %s %s failed (attempt %s/%s), retrying in %.2fs: %s",
+                    "%s %s request failed (attempt %s/%s), retrying in %.2fs: %s",
                     self.service_name,
-                    # Method and path only: the configured URL can carry credentials, and the
-                    # query string parameters.
+                    # The method only: the configured URL (its path included) can carry credentials.
                     request.get_method(),
-                    urllib.parse.urlsplit(request.full_url).path,
                     attempt,
                     self.max_attempts,
                     delay,
