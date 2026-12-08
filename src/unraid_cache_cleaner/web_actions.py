@@ -390,6 +390,16 @@ def _copy_parts(copy: dict) -> Tuple[_Part, ...]:
     return tuple(parts)
 
 
+def _recordable(path: Path) -> bool:
+    """Whether ``path`` can be stored in the audit history's UTF-8 text column."""
+
+    try:
+        str(path).encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _keeper_part_paths(keeper: Optional[dict]) -> frozenset:
     """The set of physical file paths the keeper occupies (all of its parts).
 
@@ -1144,6 +1154,16 @@ class ReclaimService:
         if entry.association == arr.UNKNOWN:
             return self._refused(
                 target, "", "association is unknown; never auto-deleted (verify by hand)"
+            )
+        unrecordable = [part.plex_path for part in entry.parts if not _recordable(part.plex_path)]
+        if unrecordable:
+            # The audit history stores paths as UTF-8 text: a deletion it could not record
+            # is never made (the preview refuses it too, before anything is touched).
+            return self._refused(
+                target,
+                "",
+                f"{unrecordable[0]} is not valid UTF-8, so the action history could not "
+                "record its deletion; not reclaimed (rename or delete it by hand)",
             )
         if any(part.part_id == 0 or not str(part.plex_path) or str(part.plex_path) == "." for part in entry.parts):
             return self._refused(

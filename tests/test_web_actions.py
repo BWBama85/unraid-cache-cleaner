@@ -2018,8 +2018,48 @@ class ConfirmationFlowHttpTests(unittest.TestCase):
                 _FORM_CT,
             )
         self.assertIsNotNone(status)
-        self.assertIn(b"WEB_MEDIA_PATH_MAP", raw)
+        self.assertIn(b"not valid UTF-8", raw)
         self.assertIn(b"caf\\udce9", raw)
+
+    def test_a_non_utf8_filename_is_refused_before_anything_is_deleted(self) -> None:
+        from unraid_cache_cleaner.state import StateStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            media_root = Path(tmp) / "media"
+            media_root.mkdir()
+            name = b"caf\xe9.mkv".decode("utf-8", "surrogateescape")
+            real = media_root / name
+            try:
+                real.write_bytes(b"x" * 5)
+            except OSError:  # APFS refuses non-UTF-8 names; the refusal comes first anyway
+                real = None
+            config = _config(web_media_path_map=((Path("/plex"), media_root),))
+            keeper = _keeper()
+            group = _group(
+                [keeper, _copy("/plex/" + name, 5, media_id=21, association="untracked")],
+                keeper=keeper,
+            )
+            payload = _report([group])
+            store = StateStore(Path(tmp) / "state.sqlite3")
+            self.addCleanup(store._connection.close)
+            deleted: list = []
+            service = _service(
+                payload, config=config, deleter=deleted.append, audit=store.record_actions
+            )
+            response = _reclaim(service)
+            self.assertEqual(response.results[0].status, "refused")
+            self.assertIn("not valid UTF-8", response.results[0].message)
+            self.assertEqual(deleted, [], "nothing deleted")
+            if real is not None:
+                self.assertTrue(real.exists())
+            self.assertEqual(store._connection.execute("SELECT COUNT(*) FROM actions").fetchone()[0], 0)
+            with _serve(payload, service) as base:
+                _, _, raw = _post_resp(
+                    base + "/actions/preview",
+                    _form(token="tok", report_generated_at=GEN, target="900:2"),
+                    _FORM_CT,
+                )
+            self.assertIn(b"not valid UTF-8", raw)
 
     def test_preview_renders_confirmation_and_sets_unlock_cookie(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
