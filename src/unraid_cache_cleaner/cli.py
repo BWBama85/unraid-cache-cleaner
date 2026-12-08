@@ -7,8 +7,10 @@ import logging
 import sqlite3
 import sys
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, Optional, Sequence, Tuple
+from urllib.parse import unquote, urlsplit
 
+from . import logbuffer
 from .arr import ArrClientError, RadarrClient, SonarrClient
 from .config import Config
 from .extractor import Extractor, ExtractorError, summarize
@@ -94,13 +96,33 @@ def _safe_print(text: str) -> None:
         print(text.encode(encoding, "replace").decode(encoding))
 
 
-def configure_logging(level: str) -> None:
-    """Initialize process logging."""
+def _url_credentials(*urls: str) -> List[str]:
+    """The user name and password a service URL carries (``scheme://user:pass@host``), as
+    written and percent-decoded, so the log buffer redacts them however an error quotes it."""
 
-    logging.basicConfig(
-        level=getattr(logging, level.upper(), logging.INFO),
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
+    found: List[str] = []
+    for url in urls:
+        try:
+            netloc = urlsplit(url).netloc
+        except ValueError:
+            continue
+        userinfo, at, _host = netloc.rpartition("@")
+        if not at:
+            continue
+        for part in (userinfo, *userinfo.split(":", 1)):
+            found.extend(value for value in (part, unquote(part)) if value)
+    return found
+
+
+def configure_logging(level: str, buffer_lines: int = 0, secrets: Sequence[str] = ()) -> None:
+    """Initialize process logging: stderr, plus the in-memory buffer behind the web
+    ``/logs`` page (#118) when ``buffer_lines > 0``, which redacts ``secrets``. The stderr
+    handler is set up first, because ``basicConfig`` does nothing once the root logger has
+    any handler."""
+
+    numeric = getattr(logging, level.upper(), logging.INFO)
+    logging.basicConfig(level=numeric, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logbuffer.install(buffer_lines, numeric, secrets)
 
 
 def run_cleaner(config: Config, command: str) -> int:
@@ -465,7 +487,19 @@ def main(argv: Optional[List[str]] = None) -> int:
     command = args.command or "service"
 
     config = Config.from_env()
-    configure_logging(config.log_level)
+    serves_web = command == "web" or (command == "service" and config.web_enabled)
+    configure_logging(
+        config.log_level,
+        config.web_log_buffer_lines if serves_web else 0,
+        (
+            config.qbittorrent_password,
+            config.plex_token,
+            config.radarr_api_key,
+            config.sonarr_api_key,
+            config.web_action_token,
+            *_url_credentials(config.qbittorrent_url, config.plex_url, config.radarr_url, config.sonarr_url),
+        ),
+    )
     logger = logging.getLogger(__name__)
 
     try:

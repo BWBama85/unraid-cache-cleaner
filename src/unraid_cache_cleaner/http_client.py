@@ -23,8 +23,10 @@ Stdlib-only and 3.9-compatible, matching the rest of the package.
 
 from __future__ import annotations
 
+import http.client
 import json
 import logging
+import re
 import ssl
 import time
 import urllib.error
@@ -33,7 +35,7 @@ import urllib.request
 from typing import Callable, Dict, List, Optional, Sequence, Tuple, Type
 
 from . import USER_AGENT
-from .http_redirect import build_handler
+from .http_redirect import build_handler, status_text
 
 LOGGER = logging.getLogger(__name__)
 
@@ -67,6 +69,28 @@ class JsonHttpError(RuntimeError):
         self.status_code = status_code
 
 
+def _without_userinfo(url: str) -> str:
+    """Only ``scheme://host[:port]`` of ``url``: no user information, path, query or fragment,
+    any of which a configured URL could use to carry a credential."""
+
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return "<unparsable URL>"
+    return f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}"
+
+
+def _tunnel_status(exc: urllib.error.URLError) -> Optional[int]:
+    """The proxy's status code when ``exc`` is a refused HTTPS tunnel (``http.client`` raises
+    "Tunnel connection failed: <code> <reason>"), 0 when it has none, else ``None``."""
+
+    text = str(exc.reason)
+    if not text.startswith("Tunnel connection failed"):
+        return None
+    match = re.match(r"Tunnel connection failed: (\d{3})\b", text)
+    return int(match.group(1)) if match else 0
+
+
 class JsonHttpClient:
     """Shared ``urllib`` plumbing for the read-oriented service clients.
 
@@ -97,6 +121,9 @@ class JsonHttpClient:
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self.base_url = base_url.rstrip("/")
+        # The base URL without any user information, for messages: a configured URL can carry
+        # credentials (scheme://user:password@host).
+        self._display_url = _without_userinfo(self.base_url)
         self.timeout_seconds = timeout_seconds
         self.verify_tls = verify_tls
         # ``max_attempts`` is the total tries per idempotent request (1 = the
@@ -160,18 +187,29 @@ class JsonHttpClient:
 
     def _on_http_error(self, exc: urllib.error.HTTPError) -> Exception:
         """Map a non-2xx response to ``error_class``. Carries ``status_code`` so
-        callers can branch (e.g. Plex skips a 404 section)."""
+        callers can branch (e.g. Plex skips a 404 section).
 
-        body = exc.read().decode("utf-8", errors="replace")
-        return self.error_class(
-            f"HTTP {exc.code} from {self.service_name}: {body}", status_code=exc.code
-        )
+        The response body is never included: a service, or a proxy in front of it, can echo
+        the request's credentials (a token header, a login form) in it, in any escaping, and
+        the error ends up in the logs and the web log buffer. The status and its standard
+        phrase are kept for diagnosis; the phrase is looked up locally, never the server's
+        own reason text, which a proxy could fill with the same credentials."""
+
+        return self.error_class(f"{status_text(exc.code)} from {self.service_name}", status_code=exc.code)
 
     def _on_url_error(self, exc: urllib.error.URLError) -> Exception:
-        """Map a connect-phase failure (DNS/refused/handshake) to ``error_class``."""
+        """Map a connect-phase failure (DNS/refused/handshake) to ``error_class``. A proxy
+        that refuses the HTTPS tunnel gets a locally built message: its own reason text could
+        carry a reflected credential, so only its status code is kept."""
 
+        tunnel = _tunnel_status(exc)
+        if tunnel is not None:
+            refused = status_text(tunnel) if tunnel else "no status"
+            return self.error_class(
+                f"Unable to connect to {self.service_name}: the proxy refused the tunnel ({refused})"
+            )
         return self.error_class(
-            f"Unable to connect to {self.service_name} at {self.base_url}: {exc.reason}"
+            f"Unable to connect to {self.service_name} at {self._display_url}: {exc.reason}"
         )
 
     def _on_os_error(self, exc: OSError) -> Exception:
@@ -180,7 +218,7 @@ class JsonHttpClient:
         read-only report degrades instead of crashing."""
 
         return self.error_class(
-            f"Unable to reach {self.service_name} at {self.base_url}: {exc}"
+            f"Unable to reach {self.service_name} at {self._display_url}: {exc}"
         )
 
     def _read_text(self, request: urllib.request.Request) -> str:
@@ -209,27 +247,52 @@ class JsonHttpClient:
             except urllib.error.HTTPError as exc:
                 mapped, cause = self._on_http_error(exc), exc
                 retryable = idempotent and exc.code >= 500
+                # The body is never read; release the connection now, not when the error is
+                # garbage-collected.
+                exc.close()
             except urllib.error.URLError as exc:
                 mapped, cause = self._on_url_error(exc), exc
                 retryable = idempotent
             except OSError as exc:
                 mapped, cause = self._on_os_error(exc), exc
                 retryable = idempotent
+            except http.client.InvalidURL:
+                # The configured URL itself is unusable (a non-numeric port): nothing was sent,
+                # and a retry cannot help.
+                raise self.error_class(
+                    f"{self.service_name} URL is invalid (check its host and port)"
+                ) from None
+            except http.client.HTTPException as exc:
+                # A malformed response (BadStatusLine and the like) quotes the peer's bytes:
+                # only a locally written diagnosis is kept.
+                mapped = self.error_class(
+                    # Named by service only: the configured URL can carry credentials.
+                    f"{self.service_name} sent a malformed HTTP response ({type(exc).__name__})"
+                )
+                cause, retryable = exc, idempotent
 
             if retryable and attempt < self.max_attempts:
                 delay = min(self.backoff_seconds * (2 ** (attempt - 1)), _MAX_BACKOFF_SECONDS)
                 LOGGER.debug(
-                    "%s request to %s failed (attempt %s/%s), retrying in %.2fs: %s",
+                    "%s %s request failed (attempt %s/%s), retrying in %.2fs: %s",
                     self.service_name,
-                    request.get_full_url(),
+                    # The method only: the configured URL (its path included) can carry credentials.
+                    request.get_method(),
                     attempt,
                     self.max_attempts,
                     delay,
-                    cause,
+                    # The mapped error: the raw HTTPError would print the server's reason text.
+                    mapped,
                 )
                 self._sleep(delay)
                 attempt += 1
                 continue
+            if isinstance(cause, (urllib.error.HTTPError, http.client.HTTPException)) or (
+                isinstance(cause, urllib.error.URLError) and _tunnel_status(cause) is not None
+            ):
+                # The raw error carries the server's (or proxy's) reason text and body: keep it
+                # out of the traceback, which the logs print. The mapped error has what is safe.
+                raise mapped from None
             raise mapped from cause
 
     def _get_json(

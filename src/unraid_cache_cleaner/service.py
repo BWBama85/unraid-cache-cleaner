@@ -10,6 +10,7 @@ from typing import Callable, Optional
 
 from .config import Config
 from .extractor import EXTRACTED, FAILED, Extractor, ExtractorError
+from .fileio import atomic_write_text
 from .models import ActionRecord, CandidateRecord, RunReport, TorrentRecord
 from .planner import (
     build_protection_plan,
@@ -209,7 +210,8 @@ class CleanerService:
                 path=result.archive,
                 action="extract",
                 status=result.status,
-                size=0,
+                size=result.size or 0,
+                observed_size=result.size,
                 message=result.message,
             )
             for result in results
@@ -306,7 +308,7 @@ class CleanerService:
         return removed
 
     def write_report(self, report: RunReport) -> None:
-        """Write the latest run report to disk."""
+        """Publish the latest run report atomically; the web cleanup page reads it."""
 
         payload = {
             "started_at": report.started_at,
@@ -326,13 +328,14 @@ class CleanerService:
                     "status": action.status,
                     "size": action.size,
                     "message": action.message,
+                    "observed_size": action.observed_size,
                 }
                 for action in report.actions
             ],
             "warnings": report.warnings,
             "errors": report.errors,
         }
-        self.config.report_path.write_text(json.dumps(payload, indent=2, sort_keys=True))
+        atomic_write_text(self.config.report_path, json.dumps(payload, indent=2, sort_keys=True))
 
     def log_report(self, report: RunReport) -> None:
         """Emit a compact run summary.

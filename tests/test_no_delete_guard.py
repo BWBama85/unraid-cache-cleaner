@@ -328,6 +328,45 @@ class GuardDecisionTests(unittest.TestCase):
             self.assertEqual(decide('bash "%s/lib/remote.sh"' % trusted, env=env), "deny")
             self.assertEqual(decide('bash "%s/helper.sh"' % real, env=env), "deny")
 
+    def test_a_url_scheme_is_not_a_remote_command(self) -> None:
+        with tempfile.TemporaryDirectory() as trusted:
+            script = Path(trusted, "slug.sh")
+            script.write_text('case "$u" in\n  ssh://git@*/*/*) s="${u#ssh://git@}" ;;\n'
+                              '  https://*|ssh://*|git+ssh://*) t="${u%ssh://*}" ;;\nesac\n'
+                              'case "$u" in ssh://*) a=1 ;; (sftp://*|git+ssh://*) a=2 ;;& *) a=3 ;; esac\n'
+                              'host="${url#git+ssh://}"; base="${url%%sftp://*}"\n'
+                              'git fetch origin\ndocker ps\n'
+                              'rm -f "$tmp"\nmv "$a" "$b"\nprintf x > "$out"\n')
+            env = {"NO_DELETE_GUARD_TRUSTED_ROOTS": trusted}
+            self.assertEqual(decide('bash "%s"' % script, env=env), "allow")
+        for command in (
+            "echo git+ssh://host/r > /tmp/u.txt",
+            "printf '%s\\n' 'ssh://git@github.com/o/r.git' > /tmp/u.txt",
+            'u="sftp://h/x"; printf x > /tmp/u.txt',
+            "printf '%s\\n' 'example; git clone ssh://example/repo' > /tmp/example.txt",
+            "git remote set-url origin ssh://git@github.com/o/r.git; printf x > /tmp/u.txt",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(decide(command), "allow")
+        # The client by name or by path still reaches the host, with or without a URL beside it.
+        for command in (
+            "ssh ssh://%s 'rm -rf /mnt/user/x'" % HOST,
+            # A client name split by a line continuation is one word to Bash.
+            "echo ssh://git.example/r\ns\\\nsh %s 'mv /mnt/user/a /mnt/user/b'" % HOST,
+            # A client after an unquoted separator, or in a substitution inside double quotes,
+            # is a command, not part of the URL before it.
+            "echo ssh://git.example/r&ssh %s 'rm -rf /mnt/user/x'" % HOST,
+            "echo \"ssh://git.example/$(ssh %s 'rm -rf /mnt/user/x')\"" % HOST,
+            "sftp://x; ssh %s 'rm -f /mnt/x'" % HOST,
+            "ssh %s 'mv /mnt/user/a /mnt/user/b'" % HOST,
+            "/tmp/claude/ssh: %s 'mv /mnt/user/a /mnt/user/b'" % HOST,
+            "/tmp/claude/ssh: %s 'printf x > /mnt/user/f'" % HOST,
+            "rsync -a %s:/mnt/user/x /tmp/x; printf x > /tmp/y" % HOST,
+            "rsync -a --delete /tmp/x/ nas.local://mnt/user/x",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(decide(command), "deny")
+
     def test_files_that_are_only_arguments_are_not_inspected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             noisy = Path(tmp, "noisy.py")

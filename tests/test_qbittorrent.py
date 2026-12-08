@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import io
 import json
+import urllib.error
 import sys
 import unittest
 from pathlib import Path
@@ -166,6 +168,35 @@ class LoginTests(unittest.TestCase):
             with self.assertRaises(QbittorrentClientError):
                 client.login()
         self.assertFalse(client._authenticated)
+
+    def test_a_login_error_never_carries_the_response_body(self) -> None:
+        # A proxy that rejects the login can echo the submitted form, JSON-escaped or not.
+        echoed = json.dumps({"error": "denied", "form": {"username": "admin", "password": 'ab"cd'}})
+        client = self._client()
+        # Through the real error mapping: a 400 whose body echoes the form.
+        error = urllib.error.HTTPError("http://qbt:8080/api/v2/auth/login", 400, "Bad", {}, io.BytesIO(echoed.encode()))
+        with mock.patch.object(client._opener, "open", side_effect=error):
+            with self.assertRaises(QbittorrentClientError) as raised:
+                client.login()
+        self.assertEqual(
+            str(raised.exception),
+            "qBittorrent login failed at /api/v2/auth/login: HTTP 400 Bad Request from qBittorrent",
+        )
+        self.assertEqual(raised.exception.status_code, 400)
+        # A refused login redirect, through the real redirect handler, keeps its diagnosis and
+        # shows the status with its standard phrase.
+        redirecting, _fake = _client_with_fake(
+            "http://qbt:8080", lambda req: _FakeHTTPResponse(302, "Location: http://evil.example/\n")
+        )
+        with self.assertRaises(QbittorrentClientError) as redirected:
+            redirecting.login()
+        self.assertIn("HTTP 302 Found", str(redirected.exception))
+        self.assertIn("refusing to follow", str(redirected.exception))
+        with mock.patch.object(client, "_request", return_value=f"rejected {echoed}"):
+            with self.assertRaises(QbittorrentClientError) as unexpected:
+                client.login()
+        self.assertNotIn("cd", str(unexpected.exception))
+        self.assertNotIn("password", str(unexpected.exception))
 
 
 if __name__ == "__main__":

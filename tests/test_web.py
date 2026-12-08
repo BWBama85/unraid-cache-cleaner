@@ -889,6 +889,11 @@ class RenderPureFunctionTests(unittest.TestCase):
             web_port = 0
             plex_duplicate_report_path = Path("/nonexistent/does-not-exist.json")
             state_db_path = Path("/nonexistent/state.sqlite3")
+            report_path = Path("/nonexistent/last-run.json")
+            orphan_grace_seconds = 21600
+            min_file_age_seconds = 1800
+            extract_enabled = False
+            extract_protect_seconds = 86400
             web_allowed_origins = ()
             web_allowed_hosts = ()
             web_action_history_auth = False

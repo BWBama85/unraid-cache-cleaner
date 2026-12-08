@@ -154,7 +154,177 @@ class TaxonomyTests(unittest.TestCase):
         with self.assertRaises(_DemoError) as ctx:
             client.get_json("/thing")
         self.assertEqual(ctx.exception.status_code, 500)
-        self.assertIn("HTTP 500 from Demo", str(ctx.exception))
+        self.assertIn("HTTP 500 Internal Server Error from Demo", str(ctx.exception))
+
+    def test_http_error_never_carries_the_response_body(self) -> None:
+        # A proxy can echo a request credential back, JSON-escaped, in its error body.
+        echoed = json.dumps({"error": "bad header", "X-Plex-Token": 'tok"en'}).encode("utf-8")
+        client = _client(_RecordingOpener(_raiser(_http_error(400, echoed))))
+        with self.assertRaises(_DemoError) as ctx:
+            client.get_json("/thing")
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertNotIn("tok", str(ctx.exception))
+        self.assertNotIn("X-Plex-Token", str(ctx.exception))
+
+    def test_the_server_reason_phrase_and_raw_error_stay_out_of_the_traceback(self) -> None:
+        import traceback
+
+        error = urllib.error.HTTPError("http://demo/thing", 401, "token=SYNTHETIC-SECRET", {}, io.BytesIO(b""))
+        client = _client(_RecordingOpener(_raiser(error)))
+        with self.assertRaises(_DemoError) as ctx:
+            client.get_json("/thing")
+        formatted = "".join(traceback.format_exception(type(ctx.exception), ctx.exception, ctx.exception.__traceback__))
+        self.assertNotIn("SYNTHETIC-SECRET", formatted)
+        self.assertIn("HTTP 401 Unauthorized from Demo", str(ctx.exception))
+
+    def test_a_retried_error_is_logged_without_the_server_reason_and_its_response_is_closed(self) -> None:
+        first = urllib.error.HTTPError("http://demo/thing", 503, "SYNTHETIC-SECRET", {}, io.BytesIO(b"body"))
+        closed_before_retry = []
+
+        def responder(request):
+            if not closed_before_retry:
+                closed_before_retry.append(None)
+                raise first
+            closed_before_retry[0] = first.fp is None or getattr(first.fp, "closed", False)
+            return json.dumps({"ok": True}).encode("utf-8")
+
+        client = _client(_RecordingOpener(responder))
+        client.max_attempts, client.backoff_seconds = 2, 0
+        with self.assertLogs("unraid_cache_cleaner.http_client", level="DEBUG") as logs:
+            self.assertEqual(client.get_json("/thing"), {"ok": True})
+        self.assertNotIn("SYNTHETIC-SECRET", "\n".join(logs.output))
+        self.assertIn("HTTP 503 Service Unavailable from Demo", "\n".join(logs.output))
+        self.assertTrue(closed_before_retry[0], "the failed response is closed before the retry")
+
+    def test_the_final_error_response_is_closed(self) -> None:
+        error = _http_error(500, b"boom")
+        client = _client(_RecordingOpener(_raiser(error)))
+        with self.assertRaises(_DemoError):
+            client.get_json("/thing")
+        self.assertTrue(error.fp is None or error.fp.closed)
+
+    def test_service_overrides_and_refused_redirects_show_the_standard_status(self) -> None:
+        from unraid_cache_cleaner.arr import ArrClientError, RadarrClient
+        from unraid_cache_cleaner.plex import PlexClient, PlexClientError
+
+        plex = PlexClient("http://plex:32400", "TOKEN")
+        plex._opener.add_handler(_FakeHTTPHandler(lambda req: _FakeHTTPResponse(401, "", b"no")))
+        with self.assertRaises(PlexClientError) as unauthorized:
+            plex.fetch_sections()
+        self.assertIn("HTTP 401 Unauthorized", str(unauthorized.exception))
+        self.assertIn("Re-copy X-Plex-Token", str(unauthorized.exception))
+
+        radarr = RadarrClient("http://radarr:7878", "KEY")
+        radarr._opener.add_handler(
+            _FakeHTTPHandler(lambda req: _FakeHTTPResponse(302, "Location: http://evil.example/\n"))
+        )
+        with self.assertRaises(ArrClientError) as redirected:
+            radarr._get_object("/api/v3/system/status")
+        self.assertIn("HTTP 302 Found", str(redirected.exception))
+        self.assertIn("refusing to follow", str(redirected.exception))
+
+    def test_a_refused_proxy_tunnel_never_carries_the_proxy_reason(self) -> None:
+        import traceback
+
+        refused = urllib.error.URLError(OSError("Tunnel connection failed: 407 SYNTHETIC-SECRET"))
+        client = _client(_RecordingOpener(_raiser(refused)))
+        with self.assertRaises(_DemoError) as ctx:
+            client.get_json("/thing")
+        formatted = "".join(traceback.format_exception(type(ctx.exception), ctx.exception, ctx.exception.__traceback__))
+        self.assertNotIn("SYNTHETIC-SECRET", formatted)
+        self.assertIn("the proxy refused the tunnel (HTTP 407 Proxy Authentication Required)", str(ctx.exception))
+        self.assertNotIn("demo:9000", str(ctx.exception))
+        self.assertIn("Demo", str(ctx.exception))
+
+    def test_a_malformed_status_line_never_reaches_the_traceback(self) -> None:
+        import http.client
+        import traceback
+
+        client = _DemoClient("http://user:URLPASS@demo:9000", "SECRET-TOKEN")
+        client._opener = _RecordingOpener(_raiser(http.client.BadStatusLine("HTTP/1.1 SYNTHETIC-SECRET")))
+        with self.assertRaises(_DemoError) as ctx:
+            client.get_json("/thing")
+        formatted = "".join(traceback.format_exception(type(ctx.exception), ctx.exception, ctx.exception.__traceback__))
+        self.assertNotIn("SYNTHETIC-SECRET", formatted)
+        self.assertNotIn("URLPASS", formatted)
+        self.assertIn("sent a malformed HTTP response (BadStatusLine)", str(ctx.exception))
+
+    def test_the_retry_log_never_carries_the_configured_url(self) -> None:
+        import http.client
+
+        calls = []
+
+        def responder(request):
+            calls.append(request)
+            if len(calls) == 1:
+                raise http.client.BadStatusLine("garbage")
+            return json.dumps({"ok": True}).encode("utf-8")
+
+        client = _DemoClient("http://user:URLPASS@demo:9000", "SECRET-TOKEN", max_attempts=2)
+        client._opener, client.backoff_seconds = _RecordingOpener(responder), 0
+        with self.assertLogs("unraid_cache_cleaner.http_client", level="DEBUG") as logs:
+            self.assertEqual(client.get_json("/thing?x=1"), {"ok": True})
+        output = "\n".join(logs.output)
+        self.assertNotIn("URLPASS", output)
+        self.assertNotIn("x=1", output)
+        self.assertIn("Demo GET request failed (attempt 1/2)", output)
+
+    def test_connect_and_read_failures_never_carry_url_credentials(self) -> None:
+        for failure in (urllib.error.URLError("refused"), socket.timeout("timed out")):
+            with self.subTest(failure=type(failure).__name__):
+                slept: list = []
+                client = _DemoClient(
+                    "http://user:URLPASS@demo:9000", "SECRET-TOKEN", max_attempts=2, backoff_seconds=0,
+                    sleep=slept.append,
+                )
+                client._opener = _RecordingOpener(_raiser(failure))
+                with self.assertLogs("unraid_cache_cleaner.http_client", level="DEBUG") as logs:
+                    with self.assertRaises(_DemoError) as ctx:
+                        client.get_json("/thing")
+                self.assertNotIn("URLPASS", "\n".join(logs.output))
+                self.assertNotIn("URLPASS", str(ctx.exception))
+                self.assertIn("http://demo:9000", str(ctx.exception))
+
+    def test_a_credential_in_the_base_path_never_reaches_the_retry_log(self) -> None:
+        client = _DemoClient("https://gateway/PATHSECRET/plex", "T", max_attempts=2, backoff_seconds=0,
+                             sleep=lambda _s: None)
+        client._opener = _RecordingOpener(_raiser(urllib.error.URLError("refused")))
+        with self.assertLogs("unraid_cache_cleaner.http_client", level="DEBUG") as logs:
+            with self.assertRaises(_DemoError):
+                client.get_json("/library/sections")
+        self.assertNotIn("PATHSECRET", "\n".join(logs.output))
+
+    def test_a_malformed_redirect_location_is_the_service_error(self) -> None:
+        from unraid_cache_cleaner.plex import PlexClient, PlexClientError
+
+        plex = PlexClient("http://plex:32400", "TOKEN")
+        plex._opener.add_handler(
+            _FakeHTTPHandler(lambda req: _FakeHTTPResponse(302, "Location: http://[::1/next\n"))
+        )
+        with self.assertRaises(PlexClientError) as ctx:
+            plex.fetch_sections()
+        self.assertIn("HTTP 302 Found: Plex sent a redirect with a malformed location", str(ctx.exception))
+
+    def test_a_credential_in_the_base_url_query_never_reaches_messages(self) -> None:
+        client = _DemoClient("http://demo:9000/?X-Plex-Token=QUERYSECRET", "T", max_attempts=2, backoff_seconds=0,
+                             sleep=lambda _s: None)
+        client._opener = _RecordingOpener(_raiser(urllib.error.URLError("refused")))
+        with self.assertLogs("unraid_cache_cleaner.http_client", level="DEBUG") as logs:
+            with self.assertRaises(_DemoError) as ctx:
+                client.get_json("/thing")
+        self.assertNotIn("QUERYSECRET", "\n".join(logs.output))
+        self.assertNotIn("QUERYSECRET", str(ctx.exception))
+
+    def test_an_invalid_configured_url_fails_once_without_backoff(self) -> None:
+        import http.client
+
+        client, slept = _retry_client(_RecordingOpener(_raiser(http.client.InvalidURL("nonnumeric port: 'x'"))), max_attempts=3)
+        with self.assertRaises(_DemoError) as ctx:
+            client.get_json("/thing")
+        self.assertEqual(slept, [])
+        self.assertEqual(len(client._opener.requests), 1)
+        self.assertIn("URL is invalid", str(ctx.exception))
+        self.assertNotIn("nonnumeric", str(ctx.exception))
 
     def test_url_error_maps_to_error_class_with_base_url(self) -> None:
         client = _client(_RecordingOpener(_raiser(urllib.error.URLError("refused"))))

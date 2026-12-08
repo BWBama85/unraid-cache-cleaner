@@ -393,7 +393,7 @@ class ReporterTests(unittest.TestCase):
 
             target = reporter.config.plex_duplicate_report_path
             json.loads(target.read_text())  # parses cleanly
-            leftovers = list(target.parent.glob(f"{target.name}.*.tmp"))
+            leftovers = list(target.parent.glob(".publish-*.tmp"))
             self.assertEqual(leftovers, [])
 
     def test_write_report_publishes_readable_mode(self) -> None:

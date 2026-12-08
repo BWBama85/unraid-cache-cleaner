@@ -39,6 +39,7 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from . import dedupe
 from .http_client import JsonHttpClient
+from .http_redirect import status_text
 from .models import DuplicateGroup, MediaCopy
 
 LOGGER = logging.getLogger(__name__)
@@ -114,7 +115,7 @@ class _ArrClient(JsonHttpClient):
     def _on_http_error(self, exc: urllib.error.HTTPError) -> Exception:
         if exc.code == 401:
             return ArrClientError(
-                f"{self.service_name} rejected the API key (401). Re-copy the API key.",
+                f"{status_text(401)}: {self.service_name} rejected the API key. Re-copy the API key.",
                 status_code=401,
             )
         return super()._on_http_error(exc)

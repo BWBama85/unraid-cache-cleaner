@@ -87,6 +87,18 @@ class ConfigTests(unittest.TestCase):
             with mock.patch.dict(os.environ, env, clear=True):
                 self.assertEqual(Config.from_env().http_max_attempts, 3)
 
+    def test_web_log_buffer_lines_default_zero_and_negative(self) -> None:
+        with tempfile.TemporaryDirectory() as tempdir:
+            base = {
+                "STATE_DB_PATH": str(Path(tempdir) / "state" / "db.sqlite3"),
+                "REPORT_PATH": str(Path(tempdir) / "reports" / "last-run.json"),
+                "PLEX_DUPLICATE_REPORT_PATH": str(Path(tempdir) / "plex" / "dupes.json"),
+            }
+            for raw, expected in ((None, 2000), ("0", 0), ("-5", 0), ("300", 300)):
+                env = dict(base) if raw is None else {**base, "WEB_LOG_BUFFER_LINES": raw}
+                with self.subTest(raw=raw), mock.patch.dict(os.environ, env, clear=True):
+                    self.assertEqual(Config.from_env().web_log_buffer_lines, expected)
+
     def test_plex_defaults_when_unset(self) -> None:
         with tempfile.TemporaryDirectory() as tempdir:
             env = {

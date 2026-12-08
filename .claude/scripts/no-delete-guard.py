@@ -28,8 +28,12 @@ Fails closed. Refuses when
     command (tee, cp, mv, sed -i, chmod, git checkout, ...) or Python file APIs.
 Scripts under the trusted roots (~/.claude/scripts, the baseline workflow's ~/.claude/baseline/bin
 and <project>/.claude/scripts, or NO_DELETE_GUARD_TRUSTED_ROOTS in the hook's environment) get only
-the remote check; a script is trusted when its invoked path or its real path is inside a root. The
-interpreter that runs a script decides how it is checked, not its file name. Heredoc bodies are checked only when fed to a shell or
+the remote check; a script is trusted when its invoked path or its real path is inside a root. A
+URL scheme (ssh://, sftp://, git+ssh://) is not a call of the client (#131): a URL in a case
+pattern, a ${var#...} strip or a string is text, and so is one passed to git, docker or
+another program that opens its own ssh connection, or set in DOCKER_HOST: the guard does not see
+those transports, nor a configured git remote, a docker context or an ssh config alias. The interpreter that runs a script decides how
+it is checked, not its file name. Heredoc bodies are checked only when fed to a shell or
 Python (or written to a .sh/.py file); other bodies are data.
 The project is CLAUDE_PROJECT_DIR, else the payload's cwd; scripts resolve against the payload's
 cwd, else the working directory.
@@ -78,7 +82,11 @@ PY_WRITE = re.compile(r"\bopen\s*\([^)]*['\"][rbt]*[wax+][rbt+]*['\"]|\.write_(?
                       r"|\bos\.(?:truncate|ftruncate|open|write)\s*\("
                       r"|\bos\.(?:replace|rename|chmod)\s*\(|\bshutil\.(?:copy\w*|move)\s*\(")
 PROTECTED = re.compile(r"(?:\.claude/(?:settings(?:\.local)?\.json|scripts/no-delete-guard\.py)|tests/test_no_delete_guard\.py)(?![\w.-])")
-REMOTE = re.compile(r"(?<![\w.-])(?:[\w.~/-]*/)?(?:ssh|scp|sftp)(?![\w./-])|\brsync\b[^\n;|&]*\s['\"]?(?:\[[0-9A-Fa-f:.%]+\]|[\w.@-]+):|\brsync://")
+# The client by name or path, except a URL scheme: the name followed by "://" is text (#131).
+# A client name elsewhere in a URL (its host or path) still matches: a refusal, never a miss.
+CLIENT = re.compile(r"(?<![\w.-])(?:[\w.~/-]*/)?(?:ssh|scp|sftp)(?![\w./-]|://)")
+# rsync to host:path or rsync://.
+RSYNC = re.compile(r"\brsync\b[^\n;|&]*\s['\"]?(?:\[[0-9A-Fa-f:.%]+\]|[\w.@-]+):|\brsync://")
 REMOTE_RULES = (
     ("delete command", re.compile(DELETE_WORD + r"|(?<![\w.-])truncate(?![\w.-])")),
     ("find -delete", re.compile(r"(?<![\w-])-delete(?![\w-])")),
@@ -625,9 +633,9 @@ def script_problems(tokens: list[str], ctx: Context, relative_ok: bool, depth: i
     if len(raw) > SCRIPT_READ_LIMIT:
         return ["a script too large to inspect (%r)" % script]
     text = raw.decode("utf-8", errors="ignore")
-    found = remote_problems(text)
     trusted = under(os.path.normpath(os.path.abspath(path)), ctx.trusted_roots) or \
         under(os.path.realpath(path), ctx.trusted_roots)
+    found = remote_problems(text)
     if not trusted:
         first_line = text.split("\n", 1)[0]
         if python or (by_path and first_line.startswith("#!") and "python" in first_line):
@@ -696,11 +704,23 @@ def ansi_c_value(body: str) -> str:
         return body
 
 
-def remote_problems(text: str) -> list[str]:
+def variants_of(text: str) -> list[str]:
+    """The text as written and with empty, ANSI-C and all quoting removed."""
     unquoted = re.sub(r"\$(?:''|\"\")", "", text)
     ansi = re.sub(r"\$'((?:[^'\\]|\\.)*)'", lambda m: ansi_c_value(m.group(1)), unquoted)
-    variants = [text, unquoted, ansi, re.sub(r"[\"'\\]", "", ansi)]
-    if not any(REMOTE.search(v) for v in variants):
+    return [text, unquoted, ansi, re.sub(r"[\"'\\]", "", ansi)]
+
+
+def reaches_remote(text: str) -> bool:
+    """A client by name or path, or rsync to a host, in any quoting variant of the text, with
+    each backslash-newline read as a space and, as Bash does outside quotes, as nothing."""
+    joined = [re.sub(r"\\\r?\n", sep, text) for sep in (" ", "")]
+    return any(CLIENT.search(v) or RSYNC.search(v) for j in joined for v in variants_of(j))
+
+
+def remote_problems(text: str) -> list[str]:
+    variants = variants_of(text)
+    if not reaches_remote(text):
         return []
     problems = []
     for label, pattern in REMOTE_RULES:

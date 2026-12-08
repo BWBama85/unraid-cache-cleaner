@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, Optional, Sequence, Tuple
 
-from .components import _esc
+from .components import _esc, _stamp
 
 #: Visible navigation: ``(title, path)`` pairs in display order.
 NavItems = Sequence[Tuple[str, str]]
@@ -23,6 +23,9 @@ class NavState:
     page whose visibility depends on its own provider needs no change here."""
 
     services: object
+    #: Whether the request may read what the report gate protects; a predicate must not
+    #: read gated data (or reveal it by its answer) when this is False.
+    report_authorized: bool = True
 
 
 @dataclass(frozen=True)
@@ -30,6 +33,12 @@ class NavEntry:
     title: str
     path: str
     enabled: Callable[[NavState], bool] = lambda state: True
+
+
+def operations_of(state: NavState) -> Optional[object]:
+    """The operations viewer attached to the server, or ``None``."""
+
+    return getattr(state.services, "operations", None)
 
 
 def visible_nav(entries: Sequence[NavEntry], state: NavState) -> Tuple[Tuple[str, str], ...]:
@@ -114,7 +123,9 @@ details.path summary { display: inline; cursor: pointer; list-style: none; }
 details.path summary::-webkit-details-marker { display: none; }
 details.path[open] > code.path { display: block; margin-top: .15rem; }
 .controls, .rescan { margin: 1rem 0; display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; }
-input[type="password"] { padding: .3rem .4rem; background: var(--bg); color: var(--ink);
+pre.log { margin: 0; white-space: pre-wrap; word-break: break-word; font: .85rem/1.4 ui-monospace,
+  SFMono-Regular, Menlo, monospace; }
+input[type="password"], input[type="text"], select { padding: .3rem .4rem; background: var(--bg); color: var(--ink);
   border: 1px solid var(--line); border-radius: 6px; }
 button { padding: .4rem .9rem; border-radius: 6px; font-weight: 600; cursor: pointer; font: inherit; }
 .controls button { border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink); }
@@ -139,6 +150,13 @@ _ACTION_FOOTER = (
     "action layer enabled &middot; deletes are gated by WEB_ACTION_TOKEN and "
     "WEB_ACTIONS_DRY_RUN."
 )
+
+
+def ops_footer(now: object, extra: str = "") -> str:
+    """The footer for a read-only operations page: what it is, and when its data was
+    read, since nothing on it updates live. ``extra`` is trusted, self-authored HTML."""
+
+    return f"read-only view &middot; this page never deletes anything &middot; as of {_esc(_stamp(now, '?'))}{extra}"
 
 
 def _nav_html(nav: NavItems, active: Optional[str]) -> str:

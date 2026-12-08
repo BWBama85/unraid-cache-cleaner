@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from .http_client import JsonHttpClient
+from .http_redirect import status_text
 from .models import DuplicateGroup, MediaCopy, PlexSection
 
 LOGGER = logging.getLogger(__name__)
@@ -61,7 +62,7 @@ class PlexClient(JsonHttpClient):
     def _on_http_error(self, exc: urllib.error.HTTPError) -> Exception:
         if exc.code == 401:
             return PlexClientError(
-                "Plex rejected the token (401). Re-copy X-Plex-Token.",
+                f"{status_text(401)}: Plex rejected the token. Re-copy X-Plex-Token.",
                 status_code=401,
             )
         return super()._on_http_error(exc)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Optional
 
 # Extraction-claim outcomes — the shared vocabulary returned by the SQLite ledger
 # (`state.py`) and interpreted by the extractor. Kept here, the neutral data home,
@@ -67,6 +68,10 @@ class ActionRecord:
     status: str
     size: int = 0
     message: str = ""
+    # A size measured when the outcome was observed (an extract outcome's first volume), or
+    # None when nothing was measured. Kept apart from ``size``, which older rows set to 0
+    # whether or not anything was measured.
+    observed_size: Optional[int] = None
 
 
 @dataclass(frozen=True)

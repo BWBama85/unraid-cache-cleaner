@@ -14,9 +14,33 @@ every client opener via :func:`build_handler`.
 
 from __future__ import annotations
 
+import http
 import urllib.parse
 import urllib.request
 from typing import Callable, Optional
+
+
+def _close(fp: object) -> None:
+    """Close a redirect response that will not be followed, so a retained error does not
+    keep its connection open."""
+
+    close = getattr(fp, "close", None)
+    if close is not None:
+        try:
+            close()
+        except Exception:  # noqa: BLE001 — releasing is best effort
+            pass
+
+
+def status_text(code: int) -> str:
+    """``HTTP <code> <standard phrase>`` for an operator-visible error. The phrase is looked
+    up locally, never taken from the server, whose reason text a proxy could fill with a
+    request's credentials."""
+
+    try:
+        return f"HTTP {code} {http.HTTPStatus(code).phrase}"
+    except ValueError:
+        return f"HTTP {code}"
 
 
 class HostBoundRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -48,6 +72,23 @@ class HostBoundRedirectHandler(urllib.request.HTTPRedirectHandler):
         self._service_name = service_name
         self._error_factory = error_factory
 
+    def http_error_302(self, req, fp, code, msg, headers):  # type: ignore[override]
+        # urllib parses the Location header before ``redirect_request`` runs; a malformed one
+        # (an unmatched "[") raises ValueError there. Map it to the service's own error.
+        try:
+            return super().http_error_302(req, fp, code, msg, headers)
+        except ValueError:
+            _close(fp)  # urllib raised before closing it
+            raise self._error_factory(
+                f"{status_text(code)}: {self._service_name} sent a redirect with a malformed "
+                "location; refusing to follow it.",
+                status_code=code,
+            ) from None
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_302
+    if hasattr(urllib.request.HTTPRedirectHandler, "http_error_308"):  # Python 3.11+ follows 308
+        http_error_308 = http_error_302
+
     def redirect_request(
         self,
         req: urllib.request.Request,
@@ -58,12 +99,24 @@ class HostBoundRedirectHandler(urllib.request.HTTPRedirectHandler):
         newurl: str,
     ) -> Optional[urllib.request.Request]:
         target = urllib.parse.urlparse(newurl)
+        try:
+            target.port  # a non-numeric or out-of-range port raises here
+        except ValueError:
+            _close(fp)
+            raise self._error_factory(
+                f"{status_text(code)}: {self._service_name} sent a redirect with an invalid port; "
+                "refusing to follow it.",
+                status_code=code,
+            ) from None
         target_host = (target.hostname or "").lower()
         if target_host != self._allowed_host or (self._require_tls and target.scheme != "https"):
+            _close(fp)  # the refused response is never read: release its connection now
+            # The destination is not quoted: it is server-supplied, and a proxy could reflect a
+            # request's credential into it.
+            reason = "a TLS-downgrading" if target_host == self._allowed_host else "a cross-host"
             raise self._error_factory(
-                f"{self._service_name} redirected to "
-                f"'{target.scheme}://{target.hostname or 'unknown'}'; refusing to follow a "
-                "cross-host or TLS-downgrading redirect so credentials stay on-box.",
+                f"{status_text(code)}: {self._service_name} sent {reason} redirect; refusing to "
+                "follow it so credentials stay on-box.",
                 status_code=code,
             )
         return super().redirect_request(req, fp, code, msg, headers, newurl)

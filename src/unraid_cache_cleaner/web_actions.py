@@ -390,6 +390,25 @@ def _copy_parts(copy: dict) -> Tuple[_Part, ...]:
     return tuple(parts)
 
 
+def _recordable(path: Path) -> bool:
+    """Whether ``path`` can be stored in the audit history's UTF-8 text column. Each
+    backend checks the path it records, before anything is touched: a deletion the
+    history could not record is never made."""
+
+    try:
+        str(path).encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _unrecordable_message(path: Path) -> str:
+    return (
+        f"{path} is not valid UTF-8, so the action history could not record its "
+        "deletion; not reclaimed (rename or delete it by hand)"
+    )
+
+
 def _keeper_part_paths(keeper: Optional[dict]) -> frozenset:
     """The set of physical file paths the keeper occupies (all of its parts).
 
@@ -1378,6 +1397,8 @@ class ReclaimService:
                 "the Plex media library must be mounted and mapped for a filesystem delete"
             )
         container_path, container_prefix = mapped
+        if not _recordable(container_path):
+            return None, _unrecordable_message(container_path)
 
         if not container_prefix.is_dir():
             return None, f"media root {container_prefix} is not mounted in this container"
@@ -1418,6 +1439,9 @@ class ReclaimService:
         self, target: ReclaimTarget, entry: _CopyEntry, dry_run: bool
     ) -> ReclaimResult:
         backend = entry.arr_tracked or ""
+        for part in entry.parts:
+            if not _recordable(part.plex_path):
+                return self._refused(target, backend, _unrecordable_message(part.plex_path))
         client = self._arr_client(backend)
         if client is None:
             return self._refused(

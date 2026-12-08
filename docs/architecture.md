@@ -106,9 +106,10 @@ A package (#115), so a new page is a module plus one route-table entry:
 | `server.py` | `_Handler`, the GET route table (`_GET_ROUTES`: paths, handler, auth gate, optional nav entry — `NAV_ENTRIES` is derived from it), POST dispatch, headers/CSP, `DuplicateReportServer`, `build_server` |
 | `security.py` | Pure CSP, CSRF/origin (#63) and Host/DNS-rebinding (#67) policy |
 | `viewer.py` | `ReportProvider`/`ActionHistoryProvider`, `file_report_provider`, `DuplicateReportViewer` |
+| `operations.py` | `OperationsViewer`: the cleanup (#116), extraction (#117) and logs (#118) payloads, computed against one injected `now` per request |
 | `layout.py` | The shell (`_page`): design-token CSS, sidebar/top-bar nav, footers; `NavEntry`/`NavState` |
 | `components.py` | Escaping, `_fmt_bytes` + its JS twin `JS_FORMAT_BYTES`, tiles, stat lines, demoted paths |
-| `pages/` | One module per page — `duplicates` (report + reclaim flow), `actions` (history), `rescan` each export a renderer, `PATH`, and `NAV` entry; `unlock` holds the locked pages and unlock form, which have no nav entry of their own |
+| `pages/` | One module per page — `duplicates` (report + reclaim flow), `actions` (history), `rescan`, `cleanup`, `extraction`, `logs` each export a renderer, `PATH`, and `NAV` entry; `unlock` holds the locked pages and unlock form, which have no nav entry of their own |
 
 Adding a page is a page module plus one `_GET_ROUTES` entry whose `nav` is the module's
 `NAV`. Each `NAV` entry carries an enabled-predicate over `NavState` (is the history
@@ -127,11 +128,17 @@ API (`/api/report`), plus a `/healthz` liveness route and a read-only
 action-history view (`/actions` + `/api/actions`). The GET path is rigorously
 read-only: it constructs **no** Plex/`*arr`/qBittorrent client and never
 regenerates the report — a page load only reads a file the `plex-duplicates`
-subcommand (or a cron) already wrote, so it can never fan out to Plex. The one GET
-that touches SQLite is the history view, a bounded, indexed, newest-first SELECT of
-the `web-reclaim:*` audit rows over a long-lived, query-only connection (opened once,
-reused, never creating or migrating the DB) so a page load is a pure SELECT that never
-checkpoints (`state.WebActionHistoryReader`). Those two history views are LAN-readable
+subcommand (or a cron) already wrote, so it can never fan out to Plex. The GETs that
+touch SQLite (the history view, `/cleanup`, `/extraction`, and the Extraction nav check
+on every page when `EXTRACT_ENABLED=false`) are SELECTs over
+long-lived connections opened `mode=ro` with `PRAGMA query_only` (opened once, reused,
+never creating or migrating the DB, each read one transaction so related tables come
+from one WAL snapshot), so a page load is a pure SELECT that never checkpoints
+(`state._ReadOnlyStore` and its readers `WebActionHistoryReader`, `CleanupStateReader`,
+`ExtractionLedgerReader`). The history view and the cleanup page's recent actions are
+row-capped (200 by default) and the nav check is short `EXISTS` lookups: one when `extractions` has a row, two when it is empty and the outputs table is absent (a pre-#41 schema), and three when it is empty and the outputs table exists; the candidate, archive and
+output lists are not capped, and each archive's latest outcome is ranked over the whole
+`extract` action history on every request. Those two history views are LAN-readable
 by default but can be opt-in gated behind the reclaim credential with
 `WEB_ACTION_HISTORY_AUTH=true` (#82) — the handler runs `ReclaimService.authorized`
 (token or unlock session) *before* the provider touches SQLite, and fails closed when no
@@ -143,8 +150,9 @@ history gate — set both to gate the whole read surface. Because `/` is the pag
 unlocks through, gating it exposes a no-JS unlock entry point: the 403 page carries a bare
 token form posting to `POST /actions/unlock`, which validates the token via
 `ReclaimService.authorized` (never reading the report), mints the `ucc_session`, and
-`303`-redirects back (`next` is restricted to a `/`|`/actions`|`/actions/rescan` allow-list, never an open
-redirect). Every dynamic response also carries `Cache-Control: no-store` so a shared proxy
+`303`-redirects back (`next` is restricted to an allow-list of the gated pages, never an open
+redirect). The operations pages `/cleanup`, `/extraction`, `/logs` and their `/api/*` twins sit
+behind the same report gate: they expose download paths and log lines, the report's exposure class. Every dynamic response also carries `Cache-Control: no-store` so a shared proxy
 cannot replay a cookie-authorized report to an unauthenticated client. The
 rendering functions are pure over the report dict, and the report is supplied by
 an injectable provider (the default reads the file; tests inject a fake), so the
@@ -170,9 +178,29 @@ with the poll). A missing/truncated/malformed report degrades to an empty-state 
 than a `500`. When no action layer is attached (the
 default), every non-`GET` verb is `405`. Run it standalone with the `web`
 subcommand, or fold it into the `service` loop on a daemon thread with
-`WEB_ENABLED=true`. To keep concurrent reads safe, `write_report` publishes the
-report atomically (temp file + `os.replace`), so the viewer never observes a
-half-written file.
+`WEB_ENABLED=true`. To keep concurrent reads safe, both report writers (the Plex report
+and the cleaner's `last-run.json`) publish through `fileio.atomic_write_text` (temp file +
+`os.replace`), so the viewer never observes a half-written file.
+
+#### Operations pages and the log buffer (#116-#118)
+
+`/cleanup` joins the cleaner's `last-run.json` with every row of the live `candidates`
+table and the 200 most recent `delete`/`rmdir`/`extract` `actions` rows; each candidate's grace and file-age timers use the same
+two comparisons as `StateStore.get_eligible_candidates`, and a future mtime is flagged
+with its earliest eligible time. `/extraction` merges the `extractions` ledger (which only
+ever holds `claimed` or `extracted`) with each archive's latest recorded `extract` outcome
+over the whole history, because a deferral never claims and a failure releases its claim. The
+status is the ledger row's whenever the ledger holds the archive; a deferral or failure
+recorded after the row (a replacement download, or a dry run's check, which the actions table
+cannot tell apart) is tagged beside it, and the latest recorded outcome of any kind is shown as
+an observation. Archives the ledger does not hold take their status from their latest outcome
+other than a dry run's `would_extract`. No list is row-capped; the claim
+token is never selected. `/logs` reads `logbuffer.RingBufferHandler`, a bounded deque on the root logger
+that `cli.configure_logging` installs (after the stderr handler) only for the `web`
+command and `service` with `WEB_ENABLED=true`. It formats each record at emit time under
+the handler lock and floors at INFO, so the DEBUG access log and request URLs are never
+retained; `snapshot()` copies under the same lock. Its filter is a GET form, so that one
+response's CSP carries `form-action 'self'` even with actions off.
 
 ### `web_actions.py` (action layer, opt-in)
 
