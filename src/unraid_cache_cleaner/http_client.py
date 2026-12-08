@@ -69,6 +69,17 @@ class JsonHttpError(RuntimeError):
         self.status_code = status_code
 
 
+def _without_userinfo(url: str) -> str:
+    """``url`` with any ``user:password@`` removed from its network location."""
+
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return "<unparsable URL>"
+    netloc = parts.netloc.rpartition("@")[2]
+    return urllib.parse.urlunsplit(parts._replace(netloc=netloc))
+
+
 def _tunnel_status(exc: urllib.error.URLError) -> Optional[int]:
     """The proxy's status code when ``exc`` is a refused HTTPS tunnel (``http.client`` raises
     "Tunnel connection failed: <code> <reason>"), 0 when it has none, else ``None``."""
@@ -110,6 +121,9 @@ class JsonHttpClient:
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self.base_url = base_url.rstrip("/")
+        # The base URL without any user information, for messages: a configured URL can carry
+        # credentials (scheme://user:password@host).
+        self._display_url = _without_userinfo(self.base_url)
         self.timeout_seconds = timeout_seconds
         self.verify_tls = verify_tls
         # ``max_attempts`` is the total tries per idempotent request (1 = the
@@ -195,7 +209,7 @@ class JsonHttpClient:
                 f"Unable to connect to {self.service_name}: the proxy refused the tunnel ({refused})"
             )
         return self.error_class(
-            f"Unable to connect to {self.service_name} at {self.base_url}: {exc.reason}"
+            f"Unable to connect to {self.service_name} at {self._display_url}: {exc.reason}"
         )
 
     def _on_os_error(self, exc: OSError) -> Exception:
@@ -204,7 +218,7 @@ class JsonHttpClient:
         read-only report degrades instead of crashing."""
 
         return self.error_class(
-            f"Unable to reach {self.service_name} at {self.base_url}: {exc}"
+            f"Unable to reach {self.service_name} at {self._display_url}: {exc}"
         )
 
     def _read_text(self, request: urllib.request.Request) -> str:
@@ -242,6 +256,12 @@ class JsonHttpClient:
             except OSError as exc:
                 mapped, cause = self._on_os_error(exc), exc
                 retryable = idempotent
+            except http.client.InvalidURL:
+                # The configured URL itself is unusable (a non-numeric port): nothing was sent,
+                # and a retry cannot help.
+                raise self.error_class(
+                    f"{self.service_name} URL is invalid (check its host and port)"
+                ) from None
             except http.client.HTTPException as exc:
                 # A malformed response (BadStatusLine and the like) quotes the peer's bytes:
                 # only a locally written diagnosis is kept.

@@ -269,6 +269,33 @@ class TaxonomyTests(unittest.TestCase):
         self.assertNotIn("x=1", output)
         self.assertIn("Demo GET /thing failed (attempt 1/2)", output)
 
+    def test_connect_and_read_failures_never_carry_url_credentials(self) -> None:
+        for failure in (urllib.error.URLError("refused"), socket.timeout("timed out")):
+            with self.subTest(failure=type(failure).__name__):
+                slept: list = []
+                client = _DemoClient(
+                    "http://user:URLPASS@demo:9000", "SECRET-TOKEN", max_attempts=2, backoff_seconds=0,
+                    sleep=slept.append,
+                )
+                client._opener = _RecordingOpener(_raiser(failure))
+                with self.assertLogs("unraid_cache_cleaner.http_client", level="DEBUG") as logs:
+                    with self.assertRaises(_DemoError) as ctx:
+                        client.get_json("/thing")
+                self.assertNotIn("URLPASS", "\n".join(logs.output))
+                self.assertNotIn("URLPASS", str(ctx.exception))
+                self.assertIn("http://demo:9000", str(ctx.exception))
+
+    def test_an_invalid_configured_url_fails_once_without_backoff(self) -> None:
+        import http.client
+
+        client, slept = _retry_client(_RecordingOpener(_raiser(http.client.InvalidURL("nonnumeric port: 'x'"))), max_attempts=3)
+        with self.assertRaises(_DemoError) as ctx:
+            client.get_json("/thing")
+        self.assertEqual(slept, [])
+        self.assertEqual(len(client._opener.requests), 1)
+        self.assertIn("URL is invalid", str(ctx.exception))
+        self.assertNotIn("nonnumeric", str(ctx.exception))
+
     def test_url_error_maps_to_error_class_with_base_url(self) -> None:
         client = _client(_RecordingOpener(_raiser(urllib.error.URLError("refused"))))
         with self.assertRaises(_DemoError) as ctx:
