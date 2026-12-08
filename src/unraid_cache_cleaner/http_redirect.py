@@ -20,6 +20,18 @@ import urllib.request
 from typing import Callable, Optional
 
 
+def _close(fp: object) -> None:
+    """Close a redirect response that will not be followed, so a retained error does not
+    keep its connection open."""
+
+    close = getattr(fp, "close", None)
+    if close is not None:
+        try:
+            close()
+        except Exception:  # noqa: BLE001 — releasing is best effort
+            pass
+
+
 def status_text(code: int) -> str:
     """``HTTP <code> <standard phrase>`` for an operator-visible error. The phrase is looked
     up locally, never taken from the server, whose reason text a proxy could fill with a
@@ -66,6 +78,7 @@ class HostBoundRedirectHandler(urllib.request.HTTPRedirectHandler):
         try:
             return super().http_error_302(req, fp, code, msg, headers)
         except ValueError:
+            _close(fp)  # urllib raised before closing it
             raise self._error_factory(
                 f"{status_text(code)}: {self._service_name} sent a redirect with a malformed "
                 "location; refusing to follow it.",
@@ -89,6 +102,7 @@ class HostBoundRedirectHandler(urllib.request.HTTPRedirectHandler):
         try:
             target.port  # a non-numeric or out-of-range port raises here
         except ValueError:
+            _close(fp)
             raise self._error_factory(
                 f"{status_text(code)}: {self._service_name} sent a redirect with an invalid port; "
                 "refusing to follow it.",
@@ -96,6 +110,7 @@ class HostBoundRedirectHandler(urllib.request.HTTPRedirectHandler):
             ) from None
         target_host = (target.hostname or "").lower()
         if target_host != self._allowed_host or (self._require_tls and target.scheme != "https"):
+            _close(fp)  # the refused response is never read: release its connection now
             # The destination is not quoted: it is server-supplied, and a proxy could reflect a
             # request's credential into it.
             reason = "a TLS-downgrading" if target_host == self._allowed_host else "a cross-host"

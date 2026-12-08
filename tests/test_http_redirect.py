@@ -50,6 +50,23 @@ class HostBoundRedirectHandlerTests(unittest.TestCase):
         self.assertIn("HTTP 302 Found: Svc sent a redirect with an invalid port", str(ctx.exception))
         self.assertNotIn("PORTX", str(ctx.exception))
 
+    def test_every_refused_redirect_closes_its_response(self) -> None:
+        import io
+
+        handler = _handler("http://svc:8080")
+        req = urllib.request.Request("http://svc:8080/thing")
+        for location in ("http://evil.example/x", "http://svc:PORTX/x"):
+            with self.subTest(location=location):
+                fp = io.BytesIO(b"")
+                with self.assertRaises(_Boom):
+                    handler.redirect_request(req, fp, 302, "Found", {}, location)
+                self.assertTrue(fp.closed)
+        fp = io.BytesIO(b"")
+        with self.assertRaises(_Boom) as ctx:
+            handler.http_error_302(req, fp, 302, "Found", {"location": "http://[::1/next"})
+        self.assertTrue(fp.closed, "closed while the caught exception is still held")
+        self.assertIn("malformed location", str(ctx.exception))
+
     def test_rejects_tls_downgrade(self) -> None:
         handler = _handler("https://svc:8080")
         req = urllib.request.Request("https://svc:8080/thing")
