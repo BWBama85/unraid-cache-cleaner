@@ -1158,7 +1158,8 @@ class ReclaimService:
         unrecordable = [part.plex_path for part in entry.parts if not _recordable(part.plex_path)]
         if unrecordable:
             # The audit history stores paths as UTF-8 text: a deletion it could not record
-            # is never made (the preview refuses it too, before anything is touched).
+            # is never made (the preview refuses it too, before anything is touched). The
+            # filesystem backend records the mapped container path, checked again there.
             return self._refused(
                 target,
                 "",
@@ -1398,6 +1399,11 @@ class ReclaimService:
                 "the Plex media library must be mounted and mapped for a filesystem delete"
             )
         container_path, container_prefix = mapped
+        if not _recordable(container_path):
+            return None, (
+                f"{container_path} is not valid UTF-8, so the action history could not "
+                "record its deletion; not reclaimed (rename or delete it by hand)"
+            )
 
         if not container_prefix.is_dir():
             return None, f"media root {container_prefix} is not mounted in this container"
