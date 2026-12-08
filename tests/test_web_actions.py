@@ -1373,6 +1373,23 @@ class ArrRoutingTests(unittest.TestCase):
         self.assertEqual(radarr.get_calls, [])  # no id to look up
         self.assertEqual(radarr.deleted, [])
 
+    def test_a_non_utf8_tracked_path_is_refused_before_any_arr_call(self) -> None:
+        name = "/lib/caf" + b"\xe9".decode("utf-8", "surrogateescape") + ".mkv"
+        keeper = _keeper()
+        copy = _copy(
+            name, 8, media_id=21, association="tracked", arr_tracked="radarr",
+            parts=[{"part_id": 2, "file": name, "size": 8, "arr_file_id": 55}],
+        )
+        radarr = _FakeArr({55: "/data/old.mkv"})
+        audit = _FakeAudit()
+        service = _service(
+            _report([_group([keeper, copy], keeper=keeper)]), radarr=radarr, audit=audit
+        )
+        response = _reclaim(service)
+        self.assertEqual(response.results[0].status, "refused")
+        self.assertIn("not valid UTF-8", response.results[0].message)
+        self.assertEqual((radarr.get_calls, radarr.deleted, audit.records), ([], [], []))
+
     def test_missing_client_refused(self) -> None:
         # Tracked-by-radarr but no Radarr client wired.
         service = _service(_report([self._tracked_group("radarr")]), radarr=None)
@@ -2018,7 +2035,7 @@ class ConfirmationFlowHttpTests(unittest.TestCase):
                 _FORM_CT,
             )
         self.assertIsNotNone(status)
-        self.assertIn(b"not valid UTF-8", raw)
+        self.assertIn(b"WEB_MEDIA_PATH_MAP", raw)
         self.assertIn(b"caf\\udce9", raw)
 
     def test_a_non_utf8_filename_is_refused_before_anything_is_deleted(self) -> None:
@@ -2099,6 +2116,32 @@ class ConfirmationFlowHttpTests(unittest.TestCase):
                     _FORM_CT,
                 )
             self.assertIn(b"not valid UTF-8", raw)
+
+    def test_a_mapping_that_drops_a_non_utf8_plex_prefix_deletes_and_records(self) -> None:
+        from unraid_cache_cleaner.state import StateStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            media_root = Path(tmp) / "media"
+            media_root.mkdir()
+            real = media_root / "movie.mkv"
+            real.write_bytes(b"x" * 5)
+            plex_root = "/pl" + b"\xe9".decode("utf-8", "surrogateescape") + "x"
+            config = _config(web_media_path_map=((Path(plex_root), media_root),))
+            keeper = _keeper()
+            group = _group(
+                [keeper, _copy(plex_root + "/movie.mkv", 5, media_id=21, association="untracked")],
+                keeper=keeper,
+            )
+            store = StateStore(Path(tmp) / "state.sqlite3")
+            self.addCleanup(store._connection.close)
+            service = _service(
+                _report([group]), config=config, deleter=os.unlink, audit=store.record_actions
+            )
+            response = _reclaim(service)
+            self.assertEqual(response.results[0].status, "deleted", response.results[0].message)
+            self.assertFalse(real.exists())
+            rows = store._connection.execute("SELECT path, status FROM actions").fetchall()
+            self.assertEqual([tuple(row) for row in rows], [(str(real), "deleted")])
 
     def test_preview_renders_confirmation_and_sets_unlock_cookie(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -391,13 +391,22 @@ def _copy_parts(copy: dict) -> Tuple[_Part, ...]:
 
 
 def _recordable(path: Path) -> bool:
-    """Whether ``path`` can be stored in the audit history's UTF-8 text column."""
+    """Whether ``path`` can be stored in the audit history's UTF-8 text column. Each
+    backend checks the path it records, before anything is touched: a deletion the
+    history could not record is never made."""
 
     try:
         str(path).encode("utf-8")
     except UnicodeEncodeError:
         return False
     return True
+
+
+def _unrecordable_message(path: Path) -> str:
+    return (
+        f"{path} is not valid UTF-8, so the action history could not record its "
+        "deletion; not reclaimed (rename or delete it by hand)"
+    )
 
 
 def _keeper_part_paths(keeper: Optional[dict]) -> frozenset:
@@ -1155,17 +1164,6 @@ class ReclaimService:
             return self._refused(
                 target, "", "association is unknown; never auto-deleted (verify by hand)"
             )
-        unrecordable = [part.plex_path for part in entry.parts if not _recordable(part.plex_path)]
-        if unrecordable:
-            # The audit history stores paths as UTF-8 text: a deletion it could not record
-            # is never made (the preview refuses it too, before anything is touched). The
-            # filesystem backend records the mapped container path, checked again there.
-            return self._refused(
-                target,
-                "",
-                f"{unrecordable[0]} is not valid UTF-8, so the action history could not "
-                "record its deletion; not reclaimed (rename or delete it by hand)",
-            )
         if any(part.part_id == 0 or not str(part.plex_path) or str(part.plex_path) == "." for part in entry.parts):
             return self._refused(
                 target, "", "copy has an unaddressable part; delete it manually"
@@ -1400,10 +1398,7 @@ class ReclaimService:
             )
         container_path, container_prefix = mapped
         if not _recordable(container_path):
-            return None, (
-                f"{container_path} is not valid UTF-8, so the action history could not "
-                "record its deletion; not reclaimed (rename or delete it by hand)"
-            )
+            return None, _unrecordable_message(container_path)
 
         if not container_prefix.is_dir():
             return None, f"media root {container_prefix} is not mounted in this container"
@@ -1444,6 +1439,9 @@ class ReclaimService:
         self, target: ReclaimTarget, entry: _CopyEntry, dry_run: bool
     ) -> ReclaimResult:
         backend = entry.arr_tracked or ""
+        for part in entry.parts:
+            if not _recordable(part.plex_path):
+                return self._refused(target, backend, _unrecordable_message(part.plex_path))
         client = self._arr_client(backend)
         if client is None:
             return self._refused(
