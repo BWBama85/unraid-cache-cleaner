@@ -285,6 +285,16 @@ class TaxonomyTests(unittest.TestCase):
                 self.assertNotIn("URLPASS", str(ctx.exception))
                 self.assertIn("http://demo:9000", str(ctx.exception))
 
+    def test_a_credential_in_the_base_url_query_never_reaches_messages(self) -> None:
+        client = _DemoClient("http://demo:9000/?X-Plex-Token=QUERYSECRET", "T", max_attempts=2, backoff_seconds=0,
+                             sleep=lambda _s: None)
+        client._opener = _RecordingOpener(_raiser(urllib.error.URLError("refused")))
+        with self.assertLogs("unraid_cache_cleaner.http_client", level="DEBUG") as logs:
+            with self.assertRaises(_DemoError) as ctx:
+                client.get_json("/thing")
+        self.assertNotIn("QUERYSECRET", "\n".join(logs.output))
+        self.assertNotIn("QUERYSECRET", str(ctx.exception))
+
     def test_an_invalid_configured_url_fails_once_without_backoff(self) -> None:
         import http.client
 

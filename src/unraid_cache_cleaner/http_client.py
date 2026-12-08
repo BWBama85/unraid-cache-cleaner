@@ -70,14 +70,14 @@ class JsonHttpError(RuntimeError):
 
 
 def _without_userinfo(url: str) -> str:
-    """``url`` with any ``user:password@`` removed from its network location."""
+    """Only ``scheme://host[:port]`` of ``url``: no user information, path, query or fragment,
+    any of which a configured URL could use to carry a credential."""
 
     try:
         parts = urllib.parse.urlsplit(url)
     except ValueError:
         return "<unparsable URL>"
-    netloc = parts.netloc.rpartition("@")[2]
-    return urllib.parse.urlunsplit(parts._replace(netloc=netloc))
+    return f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}"
 
 
 def _tunnel_status(exc: urllib.error.URLError) -> Optional[int]:

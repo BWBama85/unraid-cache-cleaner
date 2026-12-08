@@ -42,6 +42,14 @@ class HostBoundRedirectHandlerTests(unittest.TestCase):
         self.assertNotIn("abcdef0123456789", str(ctx.exception).lower())
         self.assertIn("HTTP 302 Found: Svc sent a cross-host redirect", str(ctx.exception))
 
+    def test_rejects_a_same_host_redirect_with_an_invalid_port(self) -> None:
+        handler = _handler("http://svc:8080")
+        req = urllib.request.Request("http://svc:8080/thing")
+        with self.assertRaises(_Boom) as ctx:
+            handler.redirect_request(req, None, 302, "Found", {}, "http://svc:PORTX/next")
+        self.assertIn("HTTP 302 Found: Svc sent a redirect with an invalid port", str(ctx.exception))
+        self.assertNotIn("PORTX", str(ctx.exception))
+
     def test_rejects_tls_downgrade(self) -> None:
         handler = _handler("https://svc:8080")
         req = urllib.request.Request("https://svc:8080/thing")

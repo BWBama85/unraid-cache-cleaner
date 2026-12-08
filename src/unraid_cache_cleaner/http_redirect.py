@@ -70,6 +70,14 @@ class HostBoundRedirectHandler(urllib.request.HTTPRedirectHandler):
         newurl: str,
     ) -> Optional[urllib.request.Request]:
         target = urllib.parse.urlparse(newurl)
+        try:
+            target.port  # a non-numeric or out-of-range port raises here
+        except ValueError:
+            raise self._error_factory(
+                f"{status_text(code)}: {self._service_name} sent a redirect with an invalid port; "
+                "refusing to follow it.",
+                status_code=code,
+            ) from None
         target_host = (target.hostname or "").lower()
         if target_host != self._allowed_host or (self._require_tls and target.scheme != "https"):
             # The destination is not quoted: it is server-supplied, and a proxy could reflect a
